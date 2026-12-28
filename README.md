@@ -36,7 +36,8 @@ A.stand v2 is **one resident desktop console plus a local HTTP daemon** (loopbac
 - **Keeps the Lead context clean**: a subagent may read dozens of files and accumulate 200K+ tokens of tool output inside its own process; the Lead Agent receives only a concise **1–3K summary**, so the main conversation stays crisp and fast.
 - **Real cache, never estimated**: follow-ups on the same task reuse the explicit `sessionId` across restarts; measured **95%–99.8% Prompt Cache** hit rates come from genuine upstream billing counters (Codex, DeepSeek, Anthropic, `dsh` projection cache and compressed session logs).
 - **Pool and rotate quotas**: free tiers, bundled subscription credits, and multiple accounts can share one priority queue. On 429 / 5xx / 401, A.stand cools the channel down, fails over, and restores the primary when its reset window passes.
-- **Assign Skills & MCP per subagent role**: import local `SKILL.md` files, prompt templates, or non-secret subagent MCP entries in **Skills & Extensions** and mount them independently to **Oracle** (read-only), **Hephaestus** (write), or both — delivered on Turn 1 or via on-demand path index with zero Prompt Cache penalty.
+- **Assign Skills & MCP per subagent role**: import local `SKILL.md` files, prompt templates, or non-secret subagent MCP entries in **Skills & Extensions** and mount them independently to **Oracle** (review, can edit files), **Hephaestus** (write), or both — delivered on Turn 1 or via on-demand path index with zero Prompt Cache penalty.
+- **Adaptive process budget & OS memory watermark guard**: dual-lane process pool (business vs. probe lane isolation), tiered TTL, and 3-zone OS memory backpressure prevent multi-CLI concurrency from exhausting RAM or stranding orphan slots.
 - **Zero mutation of external CLI configs**: A.stand itself never edits `~/.codex/config.toml`, `~/.dsh/`, `~/.claude/`, `~/.gemini/antigravity-cli/`, or similar config files. It drives each CLI with ephemeral launch arguments, isolated profiles, and per-process environment variables.
 
 ---
@@ -55,11 +56,11 @@ A calm, chatroom-style live stream: each job shows its source CLI, role (Oracle 
 
 The top zone is the CLI engine grid (Native / ACP / Headless); bottom-left is accounts and real quota; bottom-right is OpenAI-compatible API channels. CLI install, update, sign-in, model whitelisting, and quota refresh all happen on this page.
 
-### Roles & Queues: Oracle read-only in parallel, Hephaestus workspace-write with a mutex
+### Roles & Queues: Both roles can edit files and share a workspace mutex
 
-![A.stand v2 Roles & Queues: Oracle (read-only, parallel) and Hephaestus (workspace-write, mutex)](docs/screenshots/v2-roles.jpg)
+![A.stand v2 Roles & Queues: Oracle and Hephaestus (workspace-write, mutex)](docs/screenshots/v2-roles.jpg)
 
-Oracle (`白泽`) is strictly read-only and can run in parallel. Hephaestus (`祝融`) defaults to workspace-write with a per-directory write mutex; opt-in Git worktree parallelism is available in Settings. Each queue supports a primary, fallbacks, cooldowns, retry, and smart model selection.
+Both Oracle (`白泽`) and Hephaestus (`祝融`) default to workspace-write with a per-directory write mutex; opt-in Git worktree parallelism is available in Settings. Each queue supports a primary, fallbacks, cooldowns, retry, and smart model selection.
 
 ### Connected Upstream Hosts: one-click AI setup prompt plus HTTP / stdio MCP
 
@@ -199,10 +200,10 @@ A.stand v2 supports **13+ official local AI coding CLIs**: 4 native engines plus
 
 **Roles & queues**
 
-- **Oracle (`白泽`)** is strictly read-only and can run in parallel. Ideal for architecture trade-offs, stall diagnosis, independent code review, and multi-file research. Tool and log names stay `oracle`.
+- **Oracle (`白泽`)** can edit workspace files, subject to the same directory write mutex. Ideal for architecture trade-offs, stall diagnosis, independent code review, and multi-file research. Tool and log names stay `oracle`.
 - **Hephaestus (`祝融`)** is workspace-write with a per-directory write mutex by default. Ideal for multi-file implementation, core refactors, and test-fix loops. With Git worktree parallelism enabled, a large task can split into 2–3 parallel writers on non-overlapping file sets (branch `astand/<jobId>`). Tool and log names stay `hephaestus`.
-- **Priority queues.** The default `ordered` mode follows ①→②→③ exactly; `smart` mode lets the Lead pick a model from that role's configured queue by task complexity while still honoring cooldowns and fallback order.
-- **Failover.** On 429 / 5xx / 401, A.stand cools down the channel, moves to the next entry, records the upstream `resetsAt`, and restores the primary when the window passes. If every entry is exhausted, it returns `[ALL_ENGINES_EXHAUSTED]` with a **zero-AI, zero-network** local handoff brief (task goal, completed steps, `git status --short`, and the output tail), so no extra tokens are burned.
+- **Account rows.** A model may appear once per billing account, with independent tiers. Repeat use of one account across models does not add a quota cell.
+- **Failover.** Only confirmed hard quota walls allow same-CLI idle replacements outside this role's queue. An explicitly configured T1–T3 API can follow. Never blindly repeat work after side effects.
 
 ### Step 4: Skills & MCP collaboration
 
@@ -210,10 +211,13 @@ A.stand exposes exactly 4 MCP tools to upstream hosts:
 
 | Tool | Purpose |
 | :--- | :--- |
-| `agent_relay_ask` | Delegate to `oracle` or `hephaestus`; supports parallel `slot`, `waitSec`, `worktree`, `modelId`, `resumeJobId` |
-| `agent_relay_poll` | Wait on or inspect `jobId` / `jobIds`; `waitSec: 0` + `detail: "full"` gives a non-blocking deep view |
-| `agent_relay_review` | Run an independent Oracle review on uncommitted changes, a branch diff, a commit, or a custom scope |
-| `agent_relay_session` | `status` / `recover` / `ack` / `compact` / `fork` / `steer` / `interrupt` / `reset` |
+| `agent_relay_ask` | Dispatch to `oracle` or `hephaestus`; supports `mode: "review"`, parallel `slot`, `waitSec`, `sandbox`, `worktree`, `modelId`, `resumeJobId` |
+| `agent_relay_poll` | Wait on or inspect `jobId` / `jobIds`; `waitSec: 0` + `detail: "full"` for non-blocking inspection |
+| `agent_relay_session` | `status` / `recover` / `ack` (versioned unread tracking) / `compact` / `fork` / `steer` / `interrupt` / `reset` |
+| `agent_relay_providers_and_queue` | Inspect and manage providers, model whitelists, strategies, and role queues |
+| `agent_relay_extensions` | Inspect and manage per-role Skills, templates, and non-secret subagent MCP entries |
+| `agent_relay_plugins` | Inspect and manage controlled plugins with strict secret redaction |
+| `agent_relay_pricing` | Inspect and update model pricing and observability cost settings |
 
 The three layers divide the work as follows:
 
@@ -243,7 +247,7 @@ Any MCP host (Antigravity / Claude Code / Cursor / Codex / Windsurf / WorkBuddy 
   ▼
 A.stand resident daemon (binds to 127.0.0.1 only)
   ├── Desktop console (Tauri 2 tray + WebView2 / browser)
-  ├── 4 MCP tools (ask / poll / review / session)
+  ├── 7 MCP tools (3 core task + 4 controlled management)
   ├── Orchestrator (master switch · concurrency · queues & cooldowns · doorbell · gatekeeper · crash recovery · worktrees)
   └── Engine layer (native Codex / Claude Code / Antigravity adapters · universal ACP / headless driver · API channels)
         └── Official CLIs run in isolated profiles (A.stand never edits their config files)
@@ -255,7 +259,7 @@ A.stand resident daemon (binds to 127.0.0.1 only)
 
 - **Loopback only.** The daemon binds to `127.0.0.1` and never exposes a LAN or public interface. Each upstream has its own bearer token; the console API has a separate UI token.
 - **Secret isolation.** API keys live only in private `secrets.json` (`0600`). Diagnostic bundles exclude `secrets.json`, API keys, client tokens, and bearer credentials. The UI ships a privacy mask.
-- **Read/write sandbox split.** Oracle is always read-only (native Codex read-only sandbox, ACP fail-closed write denial, Claude Code read-only tool allowlist, prompt-level guard on `agy`). Hephaestus defaults to `workspace-write` with a per-directory write mutex; full access and worktree parallelism are explicit opt-ins.
+- **Workspace policy.** Both roles can write files and share a per-directory write mutex. Worktree parallelism and elevated permissions require separate authorization.
 - **Zero mutation.** A.stand never edits external CLI configuration. Sign-in is performed by the official CLI itself; A.stand only drives it with isolated profiles and ephemeral launch arguments.
 - **Master hard switch.** When OFF, the MCP server rejects every new delegation. Running jobs are unaffected, but the Lead cannot start new work.
 - Full details: [SECURITY.md](./SECURITY.md).

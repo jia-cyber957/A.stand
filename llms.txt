@@ -33,10 +33,9 @@
 
 ## Roles and queues
 
-- `oracle` (Chinese UI: 白泽) — strictly read-only advisor/reviewer; parallel slots are allowed.
+- `oracle` (Chinese UI: 白泽) — advisor/reviewer who can write files; per-directory write mutex.
 - `hephaestus` (Chinese UI: 祝融) — workspace-write engineer; per-directory write mutex by default, optional Git worktree parallel writers on branch `astand/<jobId>`.
-- `ordered` mode follows the configured priority queue exactly. `smart` mode lets the Lead choose a configured queue model by task complexity while retaining cooldowns and fallbacks.
-- 429 / 5xx / 401 → automatic cooldown, failover to the next entry, and auto-restore at the upstream `resetsAt`.
+- Choose an exact queue key from strategy status. Only unqueued accounts may replace a hard-limited account for the same CLI and role, before any configured T1/T2/T3 API fallback.
 - Full exhaustion returns `[ALL_ENGINES_EXHAUSTED]` plus a zero-AI, zero-network local handoff brief derived from local state only.
 
 ## Supported model providers
@@ -53,7 +52,7 @@
 - Explicit session lifecycle: omit `sessionId` for a new task; pass the previous footer `sessionId` only to continue the exact same task.
 - Zero mutation: A.stand does not modify external CLI configs. Official CLIs perform their own sign-in; A.stand uses isolated profiles and ephemeral arguments.
 - Secrets: API keys and client tokens live in private `secrets.json` (`0600`); diagnostic bundles exclude secrets; the UI provides privacy masking.
-- Sandbox split: Oracle is always read-only (native sandbox, ACP fail-closed, read-only tool allowlist, or prompt guard). Hephaestus defaults to `workspace-write`; full access and worktree parallelism are explicit opt-ins.
+- Both roles default to workspace-write. Worktree parallelism and elevated permissions require explicit opt-in.
 - Master hard switch: default OFF; when OFF, the MCP server rejects new delegation.
 - Network resilience: `utf8EnvChecked` strips dead loopback proxies while preserving live proxies; `proxyFingerprint` recycles idle children after network changes.
 

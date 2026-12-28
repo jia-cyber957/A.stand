@@ -1,0 +1,109 @@
+import { z } from "zod";
+
+import { resolveWakeMode } from "../../core/orchestrator/wake-mode.mjs";
+
+// Keep the process pool ultra-compact on the MCP wire: the desktop dashboard keeps the full
+// `quarantinedPids` list, the wire only needs the numeric count and the watermark level.
+function compactProcessPool(pool) {
+  if (!pool || typeof pool !== "object") return pool;
+  const { quarantinedPids, ...rest } = pool;
+  const watermark = rest.watermark;
+  return {
+    ...rest,
+    ...(watermark && typeof watermark === "object"
+      ? { watermark: { level: watermark.level, freePct: watermark.freePct, freeGb: watermark.freeGb } }
+      : {}),
+  };
+}
+
+// Bound history only on the MCP wire. The desktop, recovery and durable stores retain full records.
+export function compactStatus({ sessions = [], receipts = [], telemetry = {}, ...live }) {
+  const active = new Set((live.activeJobs || []).map(job => job.sessionId).filter(Boolean));
+  const recent = sessions.slice(0, 5);
+  for (const row of sessions.slice(5)) if (active.delete(row.sessionId)) recent.push(row);
+  const totals = {};
+  for (const key of ["totalTurns", "reportedTurns", "unreportedReviewTurns", "coverageTurns",
+    "totalInputTokens", "totalCachedTokens", "totalFreshTokens", "totalOutputTokens",
+    "totalRawTokens", "cumulativeHitRate", "lastHitRate", "latestContextPct"]) {
+    if (Number.isFinite(telemetry[key]) || telemetry[key] === null) totals[key] = telemetry[key];
+  }
+  return {
+    ...live,
+    ...(live.processPool ? { processPool: compactProcessPool(live.processPool) } : {}),
+    sessionCount: sessions.length,
+    sessions: recent.map(({ sessionId, role, slot, engine, modelId, turns, updatedAt }) =>
+      ({ sessionId, role, slot, engine, modelId, turns, updatedAt })),
+    receiptCount: live.receiptCount ?? receipts.length,
+    receipts: receipts.slice(0, 5).map(({ jobId, kind, createdAt }) => ({ jobId, kind, createdAt })),
+    telemetry: totals,
+  };
+}
+
+export function registerSessionTool(server, deps) {
+  const { orchestrator, clientRegistry, clientContext, clientId, recordCall, syncStrategy, doctorOptions } = deps;
+
+  server.registerTool(
+    "agent_relay_session",
+    {
+      title: "Inspect settings/quotas or control persistent subagent sessions",
+      description:
+        "Read live A.stand settings (concurrency cap, check-in timers, priority queues and versioned strategy guidance, tiers, quotas and cooldowns) via action='status'. Diagnose daemon, client, queue, or engine readiness with action='doctor'. Wait for ACP background output without sending a new prompt via action='suspend_wait' with the exact jobId. Control a session (compact, fork, steer, interrupt, reset) or recover/ACK a durable handoff from disk via action='recover' / action='ack' (never restarts a stopped job, never consumes unread output). action='steer' supports Codex native mid-turn steer and non-Codex resumable soft_steer (gracefully interrupts the active turn and resumes the same sessionId, up to 3 rounds per job). Steering is attributed to this MCP client (steerSource='mcp' + steerClientName).",
+      inputSchema: {
+        action: z.enum(["status", "doctor", "recover", "ack", "compact", "fork", "steer", "interrupt", "reset", "suspend_wait"]),
+        cwd: z.string().optional(),
+        role: z.enum(["oracle", "hephaestus"]).optional(),
+        slot: z.string().optional().default("default"),
+        sessionId: z.string().optional(),
+        jobId: z.string().optional().describe("Job ID for interrupt or suspend_wait, or the exact jobId for recover/ack."),
+        jobIds: z.array(z.string()).max(10).optional().describe("Exact jobIds for recover/ack (multi-job handoff)."),
+        conversationId: z
+          .string()
+          .optional()
+          .describe("Optional thread id used to scope recover so it never borrows another thread's jobs."),
+        kind: z
+          .enum(["result_ack", "user_accept"])
+          .optional()
+          .describe("For action='ack': result_ack means the Lead read the result (NOT user acceptance); user_accept means the user approved it."),
+        message: z.string().optional().describe("Steering message when action='steer'."),
+      },
+    },
+    async (args) => {
+      recordCall("agent_relay_session", { action: args.action || "" });
+      try {
+        const ctx = clientContext();
+        const base = args.action === "steer"
+          ? { ...args, steerSource: "mcp", steerClientName: ctx.clientLabel || clientId }
+          : args;
+        const res = args.action === "doctor"
+          ? await orchestrator.sessionAction(base, doctorOptions?.() ?? { daemonInfo: { clientRegistry } })
+          : await orchestrator.sessionAction(args.action === "suspend_wait" ? { ...base, clientId } : base);
+        if (args.action === "status") {
+          const strategySync = await syncStrategy();
+          // Pool A #49: expose this session's effective adaptive wake mode (and a short
+          // explanation) at the top level and inside limits, mirroring strategySync.wakeMode.
+          const wake = deps.getWakeInfo?.() || resolveWakeMode({});
+          const payload = {
+            ...compactStatus(res),
+            wakeMode: wake.wakeMode,
+            wakeGuidance: wake.guidance,
+            limits: { ...(res.limits || {}), wakeMode: wake.wakeMode, wakeGuidance: wake.guidance },
+            strategySync,
+          };
+          return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+        }
+        const text = typeof res.text === "string" ? res.text : JSON.stringify(res, null, 2);
+        const structured = ["recover", "ack", "doctor"].includes(args.action);
+        return {
+          content: [{ type: "text", text }],
+          ...(structured && { structuredContent: res }),
+          ...(args.action === "suspend_wait" && res.ok === false && { isError: true }),
+        };
+      } catch (err) {
+        return {
+          content: [{ type: "text", text: `Session action error: ${err?.message || String(err)}` }],
+          isError: true,
+        };
+      }
+    }
+  );
+}

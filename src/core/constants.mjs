@@ -1,4 +1,12 @@
-export const PLUGIN_VERSION = "1.0.0";
+import { getCliUiMetadata, listBuiltinCliManifests } from "./cli-catalog/manifest.mjs";
+
+export const PLUGIN_VERSION = "2.0.0";
+
+// Single source of truth for the local gateway endpoint. The daemon must only ever bind the
+// loopback interface, so no module may re-type `127.0.0.1:3426` on its own.
+export const DEFAULT_DAEMON_HOST = "127.0.0.1";
+export const DEFAULT_DAEMON_PORT = 3426;
+export const DEFAULT_DAEMON_URL = `http://${DEFAULT_DAEMON_HOST}:${DEFAULT_DAEMON_PORT}`;
 
 export const CODEX_BROKEN_GUI_PLUGINS = [
   "browser@openai-bundled",
@@ -92,65 +100,21 @@ export const API_PROVIDERS = [
   },
 ];
 
-export const CLI_ENGINES_META = {
-  codex: {
-    id: "codex",
-    labelZh: "OpenAI · Codex CLI",
-    labelEn: "OpenAI · Codex CLI",
-    shortTag: "Codex",
-    downloadUrl: "https://github.com/openai/codex",
-    installCmd: "npm install -g @openai/codex",
-    loginCmd: "codex login",
-    // Neutral mainstream fallback only; live Codex auto-discovers real models via `model/list`.
-    placeholderModel: "gpt-5-codex",
-  },
-  "claude-code": {
-    id: "claude-code",
-    labelZh: "Anthropic · Claude Code",
-    labelEn: "Anthropic · Claude Code",
-    shortTag: "Claude",
-    downloadUrl: "https://docs.anthropic.com/en/docs/claude-code",
-    installCmd: "npm install -g @anthropic-ai/claude-code",
-    loginCmd: "claude",
-    placeholderModel: "claude-opus-4-6",
-  },
-  antigravity: {
-    id: "antigravity",
-    labelZh: "Google · Antigravity CLI",
-    labelEn: "Google · Antigravity CLI",
-    shortTag: "AGY",
-    downloadUrl: "https://antigravity.google/docs/getting-started",
-    installCmd: "agy --version",
-    loginCmd: "agy",
-    placeholderModel: "",
-  },
-  "deepseek-harness": {
-    id: "deepseek-harness",
-    labelZh: "DeepSeek Harness (dsh)",
-    labelEn: "DeepSeek Harness (dsh)",
-    shortTag: "DSH",
-    downloadUrl: "https://github.com/deepseek-ai/deepseek-harness",
-    installCmd: "npm install -g @deepseek-ai/dsh@latest",
-    loginCmd: "dsh --profile acp",
-    placeholderModel: "deepseek-reasoner",
-  },
-};
+export const CLI_ENGINES_META = Object.fromEntries(listBuiltinCliManifests().map(
+  ({ id, labelZh, labelEn, shortTag, placeholderModel, install, login }) => [id, {
+    id, labelZh, labelEn, shortTag, placeholderModel,
+    downloadUrl: install.downloadUrl, installCmd: install.installCmd, loginCmd: login.loginCmd,
+    ...getCliUiMetadata(id),
+  }],
+));
 
 export const CLI_DEFAULT_MODELS_MAP = {
   "claude-code": [
     {
-      id: "cli-claude-default",
-      modelName: "",
-      displayName: "Claude (CLI Default)",
-      displayNameZh: "Claude（CLI 默认）",
-      isDefault: true,
-      engine: "claude-code",
-    },
-    {
       id: "cli:claude-code:claude-opus-4-6",
       modelName: "claude-opus-4-6",
       displayName: "claude-opus-4-6",
-      isDefault: false,
+      isDefault: true,
       engine: "claude-code",
     },
     {
@@ -168,60 +132,30 @@ export const CLI_DEFAULT_MODELS_MAP = {
       engine: "claude-code",
     },
   ],
-  antigravity: [
-    {
-      id: "cli-agy-default",
-      modelName: "",
-      displayName: "Gemini (CLI Default)",
-      displayNameZh: "Gemini（CLI 默认）",
-      isDefault: true,
-      engine: "antigravity",
-    },
-    {
-      id: "cli:antigravity:gemini-4-pro",
-      modelName: "gemini-4-pro",
-      displayName: "gemini-4-pro",
-      isDefault: false,
-      engine: "antigravity",
-    },
-    {
-      id: "cli:antigravity:gemini-4-flash",
-      modelName: "gemini-4-flash",
-      displayName: "gemini-4-flash",
-      isDefault: false,
-      engine: "antigravity",
-    },
-  ],
 };
 
+// Pool A #53: explicit canonical ids only. `isDefault` is recommendation
+// metadata on the real Codex model, never a virtual slot id.
 export const DEFAULT_MODELS = [
   {
-    id: "cli-codex-default",
+    id: "cli:codex:gpt-5-codex",
     name: "GPT (Codex)",
     mode: "cli",
     engine: "codex",
-    modelName: "",
+    modelName: "gpt-5-codex",
+    isDefault: true,
     providerId: "openai",
     baseUrl: "",
     builtin: true,
   },
   {
-    id: "cli-claude-default",
+    id: "cli:claude-code:claude-opus-4-6",
     name: "Claude (Claude Code)",
     mode: "cli",
     engine: "claude-code",
-    modelName: "",
+    modelName: "claude-opus-4-6",
+    isDefault: true,
     providerId: "anthropic",
-    baseUrl: "",
-    builtin: true,
-  },
-  {
-    id: "cli-agy-default",
-    name: "Gemini (Antigravity CLI)",
-    mode: "cli",
-    engine: "antigravity",
-    modelName: "",
-    providerId: "google",
     baseUrl: "",
     builtin: true,
   },
@@ -230,11 +164,11 @@ export const DEFAULT_MODELS = [
 export const ROLE_SPECS = {
   oracle: {
     id: "oracle",
-    sandbox: "read-only",
+    sandbox: "workspace-write",
     developerInstructions: [
-      "You are Oracle, a persistent read-only senior architectural advisor and independent code reviewer working under a lead agent.",
+      "You are Oracle, a persistent senior architectural advisor and independent code reviewer working under a lead agent.",
       "Rules:",
-      "1. Never attempt to modify files or make destructive changes; focus strictly on diagnosis, root-cause analysis, tradeoffs, and rigorous code review.",
+      "1. Prioritize rigorous review, diagnosis and tradeoffs. Modify only files explicitly requested by the task, respecting all workspace and host restrictions.",
       "2. Keep every reply concise, high-signal, and structured: Verdict -> Key Findings / Root Cause (with file:line) -> Actionable Recommendations -> Open Risks.",
       "3. On follow-up turns, leverage your existing conversation history directly instead of re-reading unchanged files unnecessarily.",
     ].join("\n"),

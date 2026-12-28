@@ -1,6 +1,6 @@
 {
   "name": "agent-relay",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Zero-mutation multi-AI persistent subagent broker for Antigravity — native Codex, Claude Code, Antigravity CLI, and DeepSeek Harness (ACP) with a real-time Prompt Cache console.",
   "type": "module",
   "license": "Apache-2.0",
@@ -33,18 +33,20 @@
     "build:desktop-ui": "node scripts/build-desktop-ui.mjs",
     "package:desktop": "node scripts/package-desktop.mjs",
     "daemon": "node dist/daemon.mjs",
-    "install:antigravity": "node scripts/install-antigravity.mjs",
-    "uninstall:antigravity": "node scripts/uninstall-antigravity.mjs",
     "check:contracts": "node scripts/check-contracts.mjs",
+    "check:guard": "python scripts/repo_guard.py && python scripts/repo_guard.py --self-test",
     "test:e2e": "node scripts/e2e-test.mjs",
-    "test:v2": "node scripts/e2e-v2-daemon.mjs"
+    "test:v2": "node scripts/e2e-v2-daemon.mjs",
+    "test:quotas-plugins": "node scripts/test-quotas-plugins.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "^1.0.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"
+  },
+  "optionalDependencies": {
+    "@lydell/node-pty": "1.2.0-beta.14"
   }
 }

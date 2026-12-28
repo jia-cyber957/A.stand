@@ -36,7 +36,8 @@ A.stand v2 是**一个常驻本机的桌面控制台 + 本地 HTTP 守护进程*
 - **主上下文保持干净**：子 Agent 读几十个文件、反复改代码、滚 200K+ token 的工具输出，全部隔离在子 Agent 自己的进程里；Lead Agent 只收到 **1–3K 的精炼总结**，主对话不变脏、不变慢。
 - **真缓存，不是估算**：同任务凭 `sessionId` 续接，跨重启仍能命中上下文；实测 **95%–99.8% Prompt Cache**，命中率直接读取上游真实计费字段（Codex / DeepSeek / Anthropic / `dsh` 投影缓存与压缩日志）。
 - **配额池化与轮换**：把免费额度、随订阅附带的额度、多个订阅账号放进同一条优先级队列；遇到 429 / 5xx / 401 自动冷却、切换、到点回切，主 Agent 不再被单一额度卡死。
-- **按角色给子 Agent 分配专属 Skills 与 MCP**：在控制台「技能与扩展」中心一键导入本地 `SKILL.md` / 模板或登记子 Agent MCP，独立挂载给 **白泽（只读）** 或 **祝融（写代码）**，仅在新建会话首轮下发或按需读路径，零额外缓存损耗。
+- **按角色给子 Agent 分配专属 Skills 与 MCP**：在控制台「技能与扩展」中心一键导入本地 `SKILL.md` / 模板或登记子 Agent MCP，独立挂载给 **白泽（审查，可写）** 或 **祝融（写代码）**，仅在新建会话首轮下发或按需读路径，零额外缓存损耗。
+- **自适应进程预算与内存水位守护**：双车道进程池（业务槽 / 探针槽隔离）、分层 TTL 与 OS 内存三区水位背压，防止多 CLI 并发爆内存或孤儿进程占死槽位。
 - **零改写外部 CLI 配置**：A.stand 自身不编辑 `~/.codex/config.toml`、`~/.dsh/`、`~/.claude/`、`~/.gemini/antigravity-cli/` 等配置文件；运行期只使用临时启动参数、隔离 profile 与进程级环境变量。
 
 ---
@@ -55,11 +56,11 @@ A.stand v2 是**一个常驻本机的桌面控制台 + 本地 HTTP 守护进程*
 
 上方是 CLI 引擎网格（原生 / ACP / Headless），左下是账号与真实额度，右下是 OpenAI 兼容 API 渠道。CLI 安装、升级、登录、模型白名单、额度刷新都在同一个页面完成。
 
-### 角色与队列：白泽只读并行，祝融可写互斥
+### 角色与队列：两角色按模型和账号入队，均可写
 
-![A.stand v2 角色与队列：白泽（Oracle）只读并行、祝融（Hephaestus）workspace-write 写互斥](docs/screenshots/v2-roles.jpg)
+![A.stand v2 角色与队列：白泽与祝融均可写、同目录互斥](docs/screenshots/v2-roles.jpg)
 
-白泽（Oracle）严格只读、可多路并行；祝融（Hephaestus）默认 workspace-write 且同目录写互斥，可在设置中开启 Git Worktree 并行写。每条队列支持首选、备选、冷却、重试与智能选型。
+白泽（Oracle）与祝融（Hephaestus）都默认 workspace-write 且同目录写互斥，可在设置中开启 Git Worktree 并行写。每条队列支持首选、备选、冷却、重试与智能选型。
 
 ### 已接上游：一键 AI 接入 Prompt 与 HTTP / stdio MCP
 
@@ -199,10 +200,10 @@ A.stand v2 支持 **13+ 官方本地 AI 编码 CLI**：4 个原生引擎 + 13 �
 
 **角色与队列**
 
-- **白泽（Oracle）**：严格只读、可并行多开。适合架构权衡、卡壳诊断、独立 Code Review、跨文件调研。在 A.stand 工具与日志中保持英文名 `oracle`。
+- **白泽（Oracle）**：具备工作区写权限，同目录写互斥。适合架构权衡、卡壳诊断、独立 Code Review、跨文件调研。在 A.stand 工具与日志中保持英文名 `oracle`。
 - **祝融（Hephaestus）**：可写工作区，默认同目录写互斥。适合多文件实现、核心重构、单测排错闭环；在设置中开启 Git Worktree 并行写后，可把大任务拆成 2–3 个互不重叠文件的并行 writer（分支 `astand/<jobId>`）。在 A.stand 工具与日志中保持英文名 `hephaestus`。
-- **优先级队列**：默认 `ordered`，严格按 ①→②→③ 顺延；切到 `smart` 后，主 Agent 可按任务难度从该角色队列中选择模型，同时保留冷却与备选顺序。
-- **失败切换**：429 / 5xx / 401 自动冷却并切到下一条；记录上游 `resetsAt`，到点自动回切主模型。全部耗尽时返回 `[ALL_ENGINES_EXHAUSTED]`，并附一份**零 AI、零网络**的本地 handoff brief（只读本地任务目标、已完成步骤、`git status --short` 与输出尾部），不额外烧 token。
+- **独立行**：按“模型 + 计费账号”选型、设梯队。同一账号的不同模型共用一个额度格；地区与计费身份不同则分开。
+- **失败切换**：明确限额后按序尝试同一 CLI 的队列外闲置账号，不借用本角色内另一行的账号。再尝试显式配置的 T1/T2/T3 API；不对已执行写入盲目重放。
 
 ### 第 4 步：Skills 与 MCP 协作机制
 
@@ -210,10 +211,13 @@ A.stand v2 向上游只暴露 4 个 MCP 工具：
 
 | 工具 | 用途 |
 | :--- | :--- |
-| `agent_relay_ask` | 向 `oracle` 或 `hephaestus` 派单；支持并行 `slot`、`waitSec`、`worktree`、`modelId`、`resumeJobId` |
+| `agent_relay_ask` | 向 `oracle` 或 `hephaestus` 派单；支持 `mode: "review"` 独立审查、并行 `slot`、`waitSec`、`sandbox`、`worktree`、`modelId`、`resumeJobId` |
 | `agent_relay_poll` | 等待或检查 `jobId` / `jobIds`；`waitSec: 0` + `detail: "full"` 可非阻塞透视 |
-| `agent_relay_review` | 让 Oracle 对未提交改动、分支 diff、commit 或自定义范围做独立审查 |
-| `agent_relay_session` | `status` / `recover` / `ack` / `compact` / `fork` / `steer` / `interrupt` / `reset` |
+| `agent_relay_session` | `status` / `recover` / `ack`（含版本化未读追踪）/ `compact` / `fork` / `steer` / `interrupt` / `reset` |
+| `agent_relay_providers_and_queue` | 查询与受控调整供应商、模型白名单、策略与角色队列 |
+| `agent_relay_extensions` | 查询与管理按角色挂载的 Skills、模板与子 Agent MCP 元数据 |
+| `agent_relay_plugins` | 查询与管理受控扩展插件（密钥零透出） |
+| `agent_relay_pricing` | 查询与维护模型计费单价与观测统计口径 |
 
 三层协作机制各司其职：
 
@@ -243,7 +247,7 @@ A.stand v2 向上游只暴露 4 个 MCP 工具：
   ▼
 A.stand 常驻守护进程（仅监听 127.0.0.1）
   ├── 桌面控制台（Tauri 2 托盘 + WebView2 / 浏览器）
-  ├── 4 个 MCP 工具（ask / poll / review / session）
+  ├── 7 个 MCP 工具（3 核心任务 + 4 受控管理）
   ├── 调度核心（总开关 · 并发 · 队列与冷却 · 门铃 · 看门狗 · 崩溃恢复 · Worktree）
   └── 引擎层（Codex / Claude Code / Antigravity 原生适配器 · 通用 ACP / Headless 驱动 · API 渠道）
         └── 官方 CLI 在隔离 profile 中运行（A.stand 不编辑其配置文件）
@@ -255,7 +259,7 @@ A.stand 常驻守护进程（仅监听 127.0.0.1）
 
 - **只绑回环**：守护进程只监听 `127.0.0.1`，不暴露局域网或公网；MCP 使用每个上游独立的 Bearer Token，控制台 API 使用独立 UI Token。
 - **密钥隔离**：API Key 只存放在私有 `secrets.json`（`0600`）；诊断包自动排除 `secrets.json`、API Key、客户端令牌与 Bearer 凭据；界面内置隐私打码。
-- **只读 / 可写分层**：白泽始终只读（Codex 原生只读沙箱、ACP 拒绝写权限 fail-closed、Claude Code 只读工具白名单、`agy` 提示词约束）；祝融默认 `workspace-write` + 同目录写互斥，完全访问与 Worktree 并行均需显式开启。
+- **工作区权限**：白泽、祝融默认 `workspace-write` + 同目录写互斥；严格只读可显式指定 `sandbox: "read-only"`，中断恢复时按原检查点、显式限制与全局授权取最严交集，绝不放宽显式降权。完全访问与 Worktree 并行需显式授权。
 - **零改写**：A.stand 不修改外部 CLI 配置；登录由官方 CLI 自己完成，A.stand 只通过隔离 profile 与临时启动参数驱动它们。
 - **总硬开关**：关闭后，MCP 服务端直接拦截所有新任务派发；已运行任务不受影响，但主 Agent 不会继续派新活。
 - 完整说明见 [SECURITY.md](./SECURITY.md)。

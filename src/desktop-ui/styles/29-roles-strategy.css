@@ -1,0 +1,423 @@
+.sidebar-power {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+}
+
+.sidebar-power.on { border-color: var(--green); }
+.sidebar-power.on > svg { color: var(--green); }
+
+.sidebar-power-label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.sidebar-power-label strong {
+  color: var(--ink);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sidebar-power.on .sidebar-power-label span { color: var(--ink); }
+.sidebar-power .switch:not(.on) { background: var(--ink-3); border-color: var(--ink-2); }
+
+.sidebar-power.compact {
+  position: relative;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px;
+}
+
+.power-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--bg-elevated);
+  border-radius: var(--r-pill);
+  background: var(--ink-3);
+}
+
+.sidebar-power.on .power-dot { background: var(--green); }
+
+.strategy-card {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 16px;
+}
+
+.strategy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.strategy-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.strategy-head .row { flex-wrap: wrap; gap: 8px; }
+
+.strategy-line {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* Expanded rules must not stretch the sibling role card; both stay top-aligned. */
+.card-grid.two > .role-card {
+  min-width: 0;
+  align-self: start;
+}
+
+.strategy-more > .btn {
+  white-space: nowrap;
+}
+
+.strategy-line .strategy-pill {
+  flex: 1 1 auto;
+  display: inline-block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-width: 240px;
+  border-radius: var(--r-sm);
+}
+
+.strategy-line.measuring .strategy-pill { flex: 0 0 auto; }
+
+.strategy-more > .btn[aria-pressed="true"],
+.strategy-pill[aria-pressed="true"],
+.strategy-option[aria-pressed="true"] {
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-ink);
+  background: var(--seg-active-bg);
+}
+
+.strategy-more { position: relative; flex: 0 0 auto; }
+
+.strategy-popover,
+.strategy-tooltip {
+  position: absolute;
+  z-index: 5;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
+}
+
+.strategy-popover {
+  display: grid;
+  gap: 8px;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 280px;
+  max-width: calc(100vw - 96px);
+}
+
+.strategy-overflow-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.strategy-option-row {
+  position: relative;
+  display: block;
+}
+
+.strategy-option-row .strategy-pill {
+  display: block;
+  width: 100%;
+  max-width: none;
+  padding-inline: 28px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strategy-option-row:hover > .strategy-pill,
+.strategy-option-row:focus-within > .strategy-pill {
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-ink);
+  background: var(--seg-active-bg);
+}
+
+.strategy-row-edit {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  color: var(--seg-active-ink);
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+
+.strategy-option-row:hover > .strategy-row-edit,
+.strategy-option-row:focus-within > .strategy-row-edit {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.strategy-row-edit:hover {
+  background: color-mix(in srgb, var(--seg-active-ink) 18%, transparent);
+  color: var(--seg-active-ink);
+}
+
+/* Center only the strategies that exist. Above the 240px cap, leave
+   the same margin on either side; below it shrink equally, then wrap. */
+.strategy-line > .strategy-pill-top {
+  flex: 1 1 86px;
+  min-width: min(86px, 100%);
+  text-align: center;
+}
+@media (max-width: 700px) {
+  .strategy-line { position: relative; gap: 6px; }
+  .strategy-line > .strategy-pill-top { padding-inline: 6px; }
+  .strategy-more { position: static; }
+  .strategy-line .strategy-popover { width: min(100%, 280px); }
+}
+
+/* Pool A #47 方案 B: dual-column dispatch controls inside the strategy modal. */
+.strategy-controls {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--bg-subtle);
+  display: grid;
+  gap: 10px;
+}
+.strategy-controls-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+.strategy-controls-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.strategy-control-card {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.strategy-control-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12px; font-weight: 600; color: var(--ink);
+}
+.strategy-control-seg { margin: 0; }
+.strategy-concurrency-row { display: flex; gap: 6px; }
+.strategy-concurrency-btn { flex: 1; min-width: 0; }
+.strategy-concurrency-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Pool A #47 方案 A: free / expiring-soon semantic tags on pool rows. */
+.queue-sem-tag {
+  flex: 0 0 auto; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 550; white-space: nowrap;
+}
+.queue-sem-tag.free { background: var(--green-soft, var(--brand-soft)); color: var(--green, var(--brand)); }
+.queue-sem-tag.expiring { background: var(--amber-soft, var(--bg-subtle)); color: var(--amber, var(--ink-2)); }
+.strategy-card [hidden] { display: none; }
+
+.strategy-preview {
+  margin: 0;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.strategy-info { position: relative; }
+.strategy-info summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: 12px;
+  list-style: none;
+  cursor: pointer;
+}
+.strategy-info summary::-webkit-details-marker { display: none; }
+
+/* Closed state is display:none (never a zero-opacity box the geometry probe can mistake for
+   painted text); hovering the summary is the only way to reveal the hint. */
+.strategy-info > .strategy-tooltip { display: none; }
+.strategy-info[open] > .strategy-tooltip,
+.strategy-info:not([open]):hover > .strategy-tooltip { display: block; }
+
+.strategy-tooltip {
+  top: calc(100% + 4px);
+  left: 0;
+  width: 220px;
+  max-width: calc(100vw - 112px);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.queue-head .strategy-tooltip { left: auto; right: 0; }
+
+.queue-tier {
+  flex: 0 0 auto;
+  padding: 4px;
+  color: var(--ink-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.queue-tier:hover { border-color: var(--ink-2); }
+.queue-tier.t1 { background: var(--seg-active-bg); color: var(--seg-active-ink); }
+.queue-tier.t2 { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
+.queue-tier.t4 { background: var(--green-soft); color: var(--ink); border-color: var(--green-border); }
+
+.strategy-modal { width: 580px; max-width: 100%; }
+.strategy-modal-body { display: grid; gap: 16px; }
+.strategy-editor-picker {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  font-size: 13px;
+}
+
+.strategy-editor-picker select { flex: 1; min-width: 0; }
+.strategy-editor-meta { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.strategy-error { margin: 0; color: var(--red); font-size: 13px; }
+
+/* #25 v3 — the drag strip only appears while hovering a strategy pill; the pill surface stays clean. */
+.strategy-pill {
+  position: relative;
+}
+
+.strategy-line > .strategy-pill { padding-inline: 16px; }
+.strategy-line .strategy-pill { touch-action: none; user-select: none; }
+.strategy-grip {
+  position: absolute; left: 1px; top: 50%; transform: translateY(-50%) rotate(90deg);
+  display: flex; cursor: grab; opacity: 0;
+}
+.strategy-pill:is(:hover, :focus-visible) .strategy-grip,
+.strategy-option-row:hover .strategy-grip { opacity: 1; }
+.strategy-pill.strategy-ghost {
+  position: fixed; z-index: 1000; transform: translate(-50%, -50%); pointer-events: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; text-align: center;
+  color: var(--seg-active-ink); background: var(--seg-active-bg);
+}
+.strategy-drag-source { opacity: .35; }
+.strategy-drop-target { outline: 2px solid var(--ink); outline-offset: -3px; }
+.strategy-concurrency-row .strategy-custom-limit {
+  width: 0; min-width: 52px; flex: 1.5; padding: 2px 4px; text-align: center;
+  height: auto; font-size: 12px; border-radius: var(--r-sm); color: var(--ink);
+}
+.strategy-custom-limit:disabled { opacity: .45; cursor: not-allowed; }
+.strategy-custom-limit[aria-invalid="true"] { border-color: var(--red); }
+
+/* #41 方案 A 素雅版 — 队列行仅在全号冷却 / 连败熔断时出现的子状态行（12-roles.css 只减不增，新样式归此）。 */
+.queue-item-wrap.role-cd-blocked {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+}
+
+.queue-item-wrap.role-cd-blocked > .queue-item {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.queue-item-wrap.role-cd-blocked .queue-model-name { color: var(--ink-3); }
+
+.role-cd-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.role-cd-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+}
+
+.role-cd-dot.amber { background: var(--amber); }
+.role-cd-dot.red { background: var(--red); }
+
+.role-cd-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 7px 34px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  border-radius: 0 0 var(--r-sm) var(--r-sm);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.role-cd-sub-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.role-cd-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.role-cd-diag {
+  padding: 8px 10px 10px 34px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  border-radius: 0 0 var(--r-sm) var(--r-sm);
+}
+
+.role-cd-diag pre {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

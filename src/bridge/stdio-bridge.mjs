@@ -6,6 +6,7 @@
  * local Streamable HTTP (or that hit localhost OAuth prompts). It NEVER shuts the
  * daemon down: stdin EOF just exits this process with code 0 and no DELETE call.
  */
+import { once } from "node:events";
 import readline from "node:readline";
 
 function parseArgs(argv) {
@@ -34,7 +35,7 @@ if (!TOKEN_VALUE) {
 }
 
 let sessionId = "";
-let exiting = false;
+const interrupt = new AbortController();
 
 function writeMessage(message) {
   if (!message || typeof message !== "object") return;
@@ -65,6 +66,8 @@ async function forward(message) {
     Accept: "application/json, text/event-stream",
     Authorization: `Bearer ${TOKEN_VALUE}`,
     "X-Astand-Transport": "stdio-bridge",
+    // Release each HTTP connection after its response. The MCP session uses the header below.
+    Connection: "close",
   };
   if (sessionId) headers["mcp-session-id"] = sessionId;
 
@@ -74,8 +77,10 @@ async function forward(message) {
       method: "POST",
       headers,
       body: JSON.stringify(message),
+      signal: interrupt.signal,
     });
   } catch (err) {
+    if (interrupt.signal.aborted) return;
     // Transport-level failure: surface it as a JSON-RPC error rather than dying silently.
     writeMessage({
       jsonrpc: "2.0",
@@ -88,7 +93,10 @@ async function forward(message) {
   const returnedSession = response.headers.get("mcp-session-id");
   if (returnedSession) sessionId = returnedSession;
 
-  if (response.status === 202 || response.status === 204) return; // Notification accepted: no payload.
+  if (response.status === 202 || response.status === 204) {
+    await response.body?.cancel();
+    return;
+  }
 
   const contentType = String(response.headers.get("content-type") || "").toLowerCase();
   if (response.status >= 400) {
@@ -146,21 +154,17 @@ async function forward(message) {
 let queue = Promise.resolve();
 function enqueue(message) {
   queue = queue
-    .then(() => forward(message))
+    .then(() => {
+      if (!interrupt.signal.aborted) return forward(message);
+    })
     .catch((err) => {
+      if (interrupt.signal.aborted) return;
       writeMessage({
         jsonrpc: "2.0",
         id: message?.id ?? null,
         error: { code: -32000, message: `A.stand bridge error: ${err?.message || String(err)}` },
       });
     });
-}
-
-function shutdown(code = 0) {
-  if (exiting) return;
-  exiting = true;
-  // Never DELETE the daemon session on EOF: the resident daemon outlives this bridge.
-  process.exit(code);
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -181,10 +185,16 @@ rl.on("line", (line) => {
   enqueue(message);
 });
 
-rl.on("close", () => {
-  // Drain in-flight requests before exiting so the last response is not lost.
-  queue.finally(() => shutdown(0));
-});
+function stop() {
+  interrupt.abort();
+  rl.close();
+}
 
-process.on("SIGINT", () => shutdown(0));
-process.on("SIGTERM", () => shutdown(0));
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+
+await once(rl, "close");
+process.stdin.destroy();
+// EOF drains the queue without deleting the MCP session. Let Node flush stdout and close
+// its handles naturally; process.exit() can hit a libuv shutdown assertion on Windows.
+await queue;

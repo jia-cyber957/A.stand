@@ -1,0 +1,118 @@
+/* ==========================================================================
+   Responsive
+   ========================================================================== */
+@media (max-width: 1080px) {
+  .card-grid.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 860px) {
+  .sidebar {
+    transition: none;
+  }
+
+  .app:not(.narrow-sidebar-open) .sidebar {
+    width: var(--sidebar-w-collapsed);
+    flex-basis: var(--sidebar-w-collapsed);
+  }
+
+  .app:not(.narrow-sidebar-open) .sidebar :is(.brand-text, .nav-label, .nav-badge, .nav-group-label, .gateway-chip .mono) {
+    display: none;
+  }
+
+  /* Narrow icon rail keeps the exact desktop header height (no vertical nav jump). */
+  .app:not(.narrow-sidebar-open) .sidebar-head {
+    flex-direction: row;
+    justify-content: center;
+    height: var(--topbar-h, 38px);
+    padding: 0;
+    gap: 0;
+  }
+
+  .app:not(.narrow-sidebar-open) .sidebar-collapse {
+    display: none;
+  }
+
+  .app:not(.narrow-sidebar-open) .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .app.narrow-sidebar-open {
+    padding-left: var(--sidebar-w-collapsed);
+  }
+
+  .app.narrow-sidebar-open .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--sidebar-w);
+    z-index: 60;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .app.narrow-sidebar-open .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: var(--bg-overlay);
+    opacity: 0.25;
+  }
+
+  .content {
+    padding: 16px 14px 40px;
+  }
+
+  .topbar {
+    padding: 0;
+    gap: 0;
+  }
+
+  .topbar-actions .seg {
+    display: none;
+  }
+
+  .overlay {
+    padding: 14px;
+  }
+
+  .client-side .client-token,
+  .client-side .btn.copy-prompt {
+    display: none;
+  }
+
+  .icon-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .clients-toolbar .search-field {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .client-row {
+    flex-wrap: wrap;
+  }
+
+  .quota-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .setting-item {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+

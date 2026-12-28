@@ -1,0 +1,516 @@
+/* ==========================================================================
+   Clients page
+   ========================================================================== */
+.clients-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.client-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 11px 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+  text-align: left;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
+}
+
+.client-row:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.client-row.paused {
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+
+.client-avatar {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+/* #32 — upstream self-registered raster icon, fetched as a data URL (`img-src data:`). */
+.client-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: transparent;
+}
+
+.client-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.client-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.client-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.client-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.client-sub .sep {
+  opacity: 0.55;
+}
+
+.client-token {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.client-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Pool A #47 方案 B: compact 强主脑 | 普通主脑 two-segment capsule. */
+.lead-tier-seg {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill, 999px);
+  background: var(--bg-subtle);
+}
+.lead-tier-btn {
+  padding: 3px 8px;
+  border-radius: var(--r-pill, 999px);
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.lead-tier-btn:hover { color: var(--ink); }
+.lead-tier-btn.active {
+  background: var(--seg-active-bg, var(--ink));
+  color: var(--seg-active-ink, var(--bg-elevated));
+}
+
+.client-chevron {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.client-row:hover .client-chevron {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.client-chevron svg {
+  width: 15px;
+  height: 15px;
+}
+
+.clients-disabled {
+  border-top: 1px dashed var(--border);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+
+.disclosure {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 2px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 550;
+  border-radius: var(--r-xs);
+}
+
+.disclosure:hover {
+  color: var(--ink);
+}
+
+.disclosure svg {
+  width: 13px;
+  height: 13px;
+  transition: transform 160ms ease;
+}
+
+.disclosure.open svg {
+  transform: rotate(90deg);
+}
+
+/* Setup result */
+.prompt-hero {
+  position: relative;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--brand-border);
+  background: linear-gradient(180deg, var(--brand-soft), transparent 70%);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prompt-hero-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.prompt-hero-icon {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--brand-border);
+  color: var(--brand);
+}
+
+.prompt-hero-title {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.prompt-hero-desc {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.prompt-box {
+  position: relative;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-code);
+  padding: 11px 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.62;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.copy-flash {
+  color: var(--green) !important;
+  border-color: var(--green-border) !important;
+}
+
+/* Live connection banner */
+.conn-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.conn-banner.waiting .conn-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--amber);
+  animation: pulse-dot 1.4s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.conn-banner.connected {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: var(--green-border);
+}
+
+.conn-banner.connected .conn-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  flex-shrink: 0;
+}
+
+.conn-banner .conn-hint {
+  color: var(--ink-3);
+  font-size: 10.5px;
+}
+
+/* Icon picker */
+.icon-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.icon-choice {
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  transition: border-color 130ms ease, background 130ms ease, box-shadow 130ms ease;
+}
+
+.icon-choice:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.icon-choice.selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 2px var(--brand-soft);
+}
+
+.icon-choice svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ==========================================================================
+   本机 AI 宿主一键适配（host-cards.js）
+   ========================================================================== */
+.hosts-card {
+  margin-top: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hosts-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.hosts-head-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.hosts-title {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.hosts-sub,
+.hosts-empty-desc {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.hosts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.host-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.host-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.host-title-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.host-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.host-side {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.host-alert {
+  margin-top: 4px;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--red-border);
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.hosts-empty {
+  padding: 12px;
+  border-radius: var(--r-md);
+  border: 1px dashed var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.hosts-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--red);
+}
+
+.hosts-missing {
+  margin-top: 4px;
+}
+
+.hosts-missing > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.hosts-missing > summary::-webkit-details-marker {
+  display: none;
+}
+
+.hosts-missing .hosts-list {
+  margin-top: 8px;
+}
+
+.hosts-quick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--brand-border);
+  background: var(--brand-soft);
+}
+
+.hosts-quick-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.host-quick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.host-quick-name {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-quick-item .host-side {
+  margin-left: auto;
+}
+
+.host-quick-item .client-avatar {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  border-radius: var(--r-sm);
+}
+

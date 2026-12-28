@@ -1,6 +1,16 @@
 import net from "node:net";
 import os from "node:os";
 
+// The verifiable process-tree kill lives in a dependency-free shared helper under `src/core`
+// so the CLI login flows can reuse it without pointing the engine layer at upper modules.
+export {
+  killProcessTree,
+  parseTaskkillPids,
+  safeKill,
+  safeKillAll,
+  snapshotDescendantPids,
+} from "../core/process-tree.mjs";
+
 export function proseTitle(text, max = 140) {
   const paragraph = String(text || "").trim().split(/\r?\n\s*\r?\n/).at(-1) || "";
   const lastLine = paragraph.trim().split(/\r?\n/).at(-1) || "";
@@ -17,31 +27,6 @@ export class UpstreamProtocolError extends Error {
     this.method = method;
     this.detail = detail;
   }
-}
-
-export function safeKill(proc) {
-  if (!proc || proc.killed || proc.exitCode !== null) return Promise.resolve();
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      resolve();
-    };
-    proc.once("exit", finish);
-    try {
-      proc.stdin?.end();
-    } catch {}
-    try {
-      proc.kill();
-    } catch {}
-    setTimeout(() => {
-      try {
-        if (!proc.killed && proc.exitCode === null) proc.kill("SIGKILL");
-      } catch {}
-      finish();
-    }, 1500).unref();
-  });
 }
 
 export function utf8Env(extra = {}) {

@@ -1,0 +1,278 @@
+/* ==========================================================================
+   Providers
+   ========================================================================== */
+.engine-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+}
+
+.engine-avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.engine-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.engine-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.engine-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  flex-wrap: wrap;
+}
+
+.quota-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  width: 100%;
+}
+
+.engine-quota {
+  margin-top: 7px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.engine-quota .quota-grid {
+  gap: 12px;
+}
+
+.engine-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+
+.engine-row.has-quota {
+  align-items: flex-start;
+}
+
+.engine-row.has-quota .engine-avatar,
+.engine-row.has-quota .engine-actions {
+  margin-top: 1px;
+}
+
+.quota-win {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quota-win-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.quota-win-head .quota-val {
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+/* #34 — API 渠道：喜鹊风单行堆叠列表（图标 + 名 + 打码 Key + 地址 + 模型数 + 操作/开关） */
+.channel-stack {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.channel-stack > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.channel-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  flex-wrap: wrap;
+  transition: background 120ms ease;
+}
+
+.channel-row:hover {
+  background: var(--bg-hover);
+}
+
+.channel-row-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.channel-row-ico {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.channel-row.readonly .channel-row-ico {
+  opacity: 0.7;
+}
+
+.channel-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.channel-row-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.channel-row-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.channel-row-sub > * {
+  flex: 0 0 auto;
+}
+
+.channel-row-sub .truncate {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 42%;
+}
+
+.channel-row-sep {
+  opacity: 0.55;
+}
+
+.channel-row-count {
+  white-space: nowrap;
+}
+
+.channel-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.channel-row-test {
+  flex-basis: 100%;
+  padding-left: 40px;
+  font-size: 11.5px;
+}
+
+.channel-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  text-align: left;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.channel-add-row:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.model-select-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.model-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.model-option:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.model-option.selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.model-option svg {
+  width: 11px;
+  height: 11px;
+}
+

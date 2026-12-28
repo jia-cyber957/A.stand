@@ -1,0 +1,351 @@
+/* ==========================================================================
+   #25 — Unified circular quota micro-widget (4 states, shared by 4 surfaces)
+   Circle-only visual language: never a box, never a fake ring. Emerald is the
+   single accent; amber/red only signal low quota. Statistics pages never use it.
+   ========================================================================== */
+
+.qw {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  line-height: 1;
+  /* #48 inline anti-overflow: the widget itself may shrink/truncate, never push its parent. */
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* #48 — the ONE global quota bubble. Mounted on document.body (never inside a card/modal),
+   so overflow:hidden ancestors can never clip it; JS flips/clamps it >=8px from the viewport. */
+#astand-tooltip-portal {
+  position: fixed;
+  left: 8px;
+  top: 8px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  padding: 7px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+#astand-tooltip-portal.is-visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.qw-tip-head {
+  font-weight: 600;
+  color: var(--ink-2);
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 1px;
+}
+
+.qw-tip-note {
+  color: var(--ink-2);
+  white-space: normal;
+  max-width: 256px;
+}
+
+.qw-tip-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.qw-tip-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.qw-tip-sep,
+.qw-tip-reset {
+  color: var(--ink-3);
+}
+
+.qw-tip-val {
+  font-weight: 600;
+  color: var(--green);
+}
+
+.qw-tip-val.warn {
+  color: var(--amber);
+}
+
+.qw-tip-val.danger {
+  color: var(--red);
+}
+
+.qw-circle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--qw-size, 28px);
+  height: var(--qw-size, 28px);
+  flex: 0 0 auto;
+}
+
+.qw-rings {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.qw-track {
+  stroke: var(--border-strong);
+}
+
+/* Emerald is the one accent for a healthy ring. */
+.qw-arc {
+  stroke: var(--green);
+}
+
+.qw-arc.warn {
+  stroke: var(--amber);
+}
+
+.qw-arc.danger {
+  stroke: var(--red);
+}
+
+.qw-core {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--ink-2);
+  font-size: calc(var(--qw-size, 28px) * 0.38);
+  font-weight: 600;
+}
+
+.qw-core svg {
+  width: 56%;
+  height: 56%;
+}
+
+/* Account variants put a bare initial inside the circle, so a `none` / `value_only` widget must
+   still paint its own container — otherwise the provider card / detail modal / group head degrade
+   to a naked letter (prototype providers-v2.html draws `rounded-full border border-outline-variant`).
+   Mark variants keep border:0 + transparent background: their brand icon already reads as a
+   circle (#42a removed the `none`-mode green dot — no quota API must never look healthy). */
+.qw-account .qw-circle.plain {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-pill);
+  background: var(--bg-subtle);
+}
+
+/* Account variants put a bare initial inside the circle. */
+.qw-account .qw-core,
+.qw-circle.plain .qw-core {
+  color: var(--ink);
+}
+
+/* #29 — account badges are now two characters at most (主 / 备1 / 备2). Slightly tighter type
+   keeps the 22px group-head circle and the 30px provider card circle both perfectly centred. */
+.qw-account .qw-initial {
+  font-size: calc(var(--qw-size, 28px) * 0.32);
+  letter-spacing: -0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* #42a — no-quota-API widgets carry no green dot (no fake "healthy" signal); the plain
+   circle + icon/initial is the whole statement. Expiry copy (when the daemon sends it)
+   sits under the balance value at muted 10px so the number stays the loudest element. */
+/* #48: no inline expiry element exists anymore — expiry/multi-period detail lives only
+   in #astand-tooltip-portal. The inline value is a <=8-char compact number, truncated. */
+.qw-value {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Sidebar footer: "队列实时额度" 4-up grid + pager ---------- */
+
+.sidebar-quota {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+}
+
+.sidebar-quota-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.sidebar-quota-head .spacer {
+  flex: 1;
+}
+
+.sidebar-quota-grid {
+  display: grid;
+  /* minmax(0, 1fr) lets a long account name shrink its own track instead of pushing cell 4 out of the sidebar. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.sidebar-quota-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  /* The cell has no direct inline text (the .qw child resets its own line-height); this value
+     tells line-height based geometry probes the tile is one compact row, not a wrapped label. */
+  line-height: 23px;
+}
+
+.sidebar-quota-cell:hover {
+  background: var(--bg-hover);
+}
+
+.sidebar-quota-name {
+  /* Prototype rule: icon + compact amount only. The full account name lives in title/aria-label,
+     so it can never widen the track or add a second text line. */
+  display: none;
+}
+
+.sidebar-quota-empty {
+  padding: 8px 2px;
+  font-size: 11px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+/* ---------- Provider cards: draggable account circle row ---------- */
+
+/* Single definition of the account row / account tile (the file used to declare both
+   `.pv-account-row` / `.pv-account` twice; the later copy silently re-declared `gap: 8px` and
+   `flex-wrap: wrap`, so the merged rule keeps exactly the values that used to win). */
+.pv-account-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.pv-account {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  cursor: grab;
+}
+
+.pv-account.dragging {
+  opacity: 0.45;
+}
+
+.pv-account.drop-before {
+  box-shadow: -2px 0 0 0 var(--green);
+}
+
+.pv-account.drop-after {
+  box-shadow: 2px 0 0 0 var(--green);
+}
+
+/* ---------- Queue rows and account group heads ---------- */
+
+.queue-quota {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.picker-account-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+/* #25 v2 — 3-in-1 provider cards (48px brand mark, circular account widgets, drag to reorder) */
+.pv-zone { margin-bottom: 16px; }
+.pv-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.pv-card {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px;
+  /* Theme tokens that actually exist: the legacy --line/--card names were undefined, which is
+     why the 3-in-1 cards had no visible border. */
+  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated);
+  transition: border-color .15s;
+}
+.pv-card:hover,
+.pv-card:focus-within {
+  position: relative;
+  z-index: 20;
+  border-color: var(--border-strong);
+}
+.pv-card.signed-out .pv-card-icon { opacity: .55; }
+.pv-card-icon { flex: 0 0 48px; height: 48px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.pv-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.pv-card-top {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
+  border: 0; padding: 0; background: transparent; color: var(--ink); cursor: pointer; text-align: left;
+}
+/* Only the brand name may truncate; the "N 个模型" count and the chevron never wrap or shrink. */
+.pv-card-name { flex: 0 1 auto; min-width: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-card-count { flex: 0 0 auto; white-space: nowrap; font-size: 12px; color: var(--ink-2); }
+/* #55 — compact quota-source badge (原生 / 插件 / 原生+插件); 11px token, never wraps. */
+.pv-source-badge { flex: 0 0 auto; white-space: nowrap; font-size: 11px; font-weight: 550; line-height: 1.4; padding: 1px 5px; border-radius: 4px; background: var(--bg-subtle); color: var(--ink-2); }
+.pv-card-top svg { color: var(--ink-3); flex: 0 0 auto; }
+/* The "未在队列" dot needs a token that exists in BOTH themes — the old `--line-strong` token
+   was never defined, so the grey state rendered as an invisible/transparent dot.
+   `--ink-3` is the muted ink of both the light (#71717a) and the dark (#8c95a6) theme and stays
+   clearly visible on the white / #1b1d21 card background; `--green` keeps the "队列在用" state. */
+.pv-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: 0 0 auto; }
+.pv-dot.on { background: var(--green); }
+
+/* API channel dialog note (DSH carrier) */
+.channel-note {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 12px; margin-bottom: 12px;
+  border-radius: 8px; background: var(--bg-subtle); color: var(--ink-2); font-size: 12.5px; line-height: 1.5;
+}
+.channel-note svg { flex: 0 0 auto; margin-top: 2px; }

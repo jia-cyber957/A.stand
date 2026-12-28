@@ -1,0 +1,389 @@
+/* ==========================================================================
+   Providers Page — 3-Zone Layout (Top CLI Grid · Bottom-Left Accounts · Bottom-Right APIs)
+   ========================================================================== */
+.cli-engine-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 10px;
+}
+
+.cli-engine-tile {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 120ms ease;
+}
+
+.cli-engine-tile:hover {
+  border-color: var(--border-strong);
+}
+
+.cli-engine-tile-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.engine-avatar.sm {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+}
+
+.cli-engine-tile-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.cli-engine-tile-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  margin-top: 2px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cli-engine-tile-test {
+  font-size: 12px;
+  padding-top: 2px;
+}
+
+.cli-engine-tile-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.dot-inline {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 7px;
+  display: inline-block;
+}
+
+.dot-inline.ok {
+  background: var(--green);
+}
+
+.dot-inline.warn {
+  background: var(--amber);
+}
+
+.dot-inline.off {
+  background: var(--ink-3);
+}
+
+/* ==========================================================================
+   #34 — 模型供应商分组、方案 A 未登录卡与 API 渠道堆叠列表
+   ========================================================================== */
+
+/* 队列在用 / 已登录 严格 3 列网格（窄窗口降为 2 列 / 1 列，避免卡片内账号圆标挤压）。 */
+.pv-zone .pv-card-grid.pv-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 1100px) {
+  .pv-zone .pv-card-grid.pv-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .pv-zone .pv-card-grid.pv-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 有额度 → 极简居中圆点分隔线 ─── · ─── → 无额度 */
+.pv-quota-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 4px;
+}
+
+/* #42a — high-contrast divider between quota / no-quota card groups (was --border at 70% dot). */
+.pv-quota-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border-strong);
+}
+
+.pv-quota-dot {
+  width: 4px;
+  height: 4px;
+  flex: 0 0 4px;
+  border-radius: 50%;
+  background: var(--ink-2);
+  opacity: 1;
+}
+
+/* 账号圆标：横向 Pointer Events 拖拽（touch-action 关闭触控滚动抢占）。 */
+.pv-card .pv-account {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.pv-card .pv-account:active {
+  cursor: grabbing;
+}
+
+.pv-card .pv-account-row {
+  min-height: 30px;
+}
+
+/* #41 方案 A 素雅微点（供应商卡片 + 详情弹窗账号圆标共用）：异常虚线灰 / 浅红，接力备号亮绿环。 */
+.acc-tone-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.acc-tone-wrap .acc-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-elevated);
+  z-index: 1;
+}
+
+.acc-tone-wrap .acc-dot.amber { background: var(--amber); }
+.acc-tone-wrap .acc-dot.red { background: var(--red); }
+.acc-tone-wrap .acc-dot.live {
+  top: auto;
+  bottom: 12px;
+  background: var(--green);
+}
+
+/* 冷却时隐藏额度弧、只留素雅圆环：warn = 虚线灰，hard = 浅红实线。 */
+.acc-tone-wrap.acc-tone-warn .qw-circle,
+.acc-tone-wrap.acc-tone-warn .qw-circle.plain {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-subtle);
+}
+
+.acc-tone-wrap.acc-tone-hard .qw-circle,
+.acc-tone-wrap.acc-tone-hard .qw-circle.plain {
+  border: 1.5px solid var(--red);
+  border-radius: 50%;
+  background: var(--bg-subtle);
+}
+
+.acc-tone-wrap.acc-tone-warn .qw-rings,
+.acc-tone-wrap.acc-tone-hard .qw-rings { display: none; }
+
+.acc-tone-wrap.acc-tone-warn .qw-initial { color: var(--ink-3); }
+.acc-tone-wrap.acc-tone-hard .qw-initial { color: var(--red); }
+
+.acc-tone-wrap.acc-tone-live .qw-circle {
+  box-shadow: 0 0 0 2px var(--green-soft);
+}
+
+/* #42a — the positional label under the circle is gone: the circle itself speaks 主 / 备n. */
+
+/* 未登录 方案 A：3 列浅灰紧凑卡 + 右侧「登录」胶囊。 */
+.pv-zone .pv-signedout-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1100px) {
+  .pv-zone .pv-signedout-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .pv-zone .pv-signedout-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.pv-compact-card {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.pv-compact-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.pv-compact-hit {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--ink-2);
+}
+
+.pv-compact-icon {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  filter: grayscale(0.65);
+  opacity: 0.75;
+}
+
+.pv-compact-name {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.pv-compact-card:hover .pv-compact-name {
+  color: var(--ink);
+}
+
+.pv-login-pill {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 550;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pv-login-pill:hover {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg-elevated);
+}
+
+/* ==========================================================================
+   Pointer Events 排序公共视觉（core/pointer-sort.js）
+   ========================================================================== */
+.pointer-sort-dragging {
+  opacity: 0.92;
+  box-shadow: var(--shadow-md);
+  cursor: grabbing;
+}
+
+.pointer-sort-placeholder {
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  opacity: 0.8;
+}
+
+html.pointer-sort-active,
+html.pointer-sort-active * {
+  user-select: none !important;
+}
+
+.cli-account-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 120ms ease;
+}
+
+.cli-account-card:hover {
+  border-color: var(--border-strong);
+}
+
+.cli-account-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+}
+
+.cli-account-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cli-account-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.cli-account-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font);
+  font-size: 12.5px;
+  color: var(--ink-3);
+  min-width: 0;
+}
+
+.cli-account-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cli-account-extra {
+  padding: 4px 14px 12px 54px;
+}
+
+.cli-account-login-slot {
+  padding: 0 12px 12px;
+}
+
+html[data-theme="dark"] .tag .chip-btn {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+html[data-theme="dark"] .tag .chip-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}

@@ -1,0 +1,151 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (for example, v2.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ASTAND_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: win-x64
+            arch: x64
+          - runner: ubuntu-22.04
+            target: linux-x64
+            arch: x64
+          - runner: macos-latest
+            target: macos-arm64
+            arch: arm64
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.ASTAND_RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: ${{ matrix.arch }}
+          cache: npm
+
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: npm.cmd ci
+
+      - name: Install Linux and macOS dependencies
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: npm ci
+
+      - name: Update Rust stable
+        timeout-minutes: 5
+        run: rustup update stable --no-self-update
+
+      - name: Build Windows archives and NSIS installer
+        if: runner.os == 'Windows'
+        timeout-minutes: 22
+        env:
+          ASTAND_UPDATE_PUBLIC_KEY: ${{ vars.ASTAND_UPDATE_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ vars.TAURI_SIGNING_PUBLIC_KEY }}
+        run: npm.cmd run package:desktop -- --with-node --zip --installer
+
+      - name: Build Linux and macOS release files
+        if: runner.os != 'Windows'
+        timeout-minutes: 22
+        run: npm run package:desktop -- --with-node --zip --installer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist-desktop/A.stand-${{ matrix.target }}*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.ASTAND_RELEASE_TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: build-artifacts
+
+      - name: Validate and sign release assets
+        timeout-minutes: 2
+        env:
+          # Base64 Ed25519 SPKI (repository variable) and PKCS#8 (repository secret).
+          ASTAND_UPDATE_PUBLIC_KEY: ${{ vars.ASTAND_UPDATE_PUBLIC_KEY }}
+          ASTAND_UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.ASTAND_UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          mkdir release-assets
+          for artifact in build-artifacts/desktop-*/A.stand-*; do
+            output="release-assets/$(basename "$artifact")"
+            if [[ -e "$output" ]]; then
+              echo "Duplicate release asset $output" >&2
+              exit 1
+            fi
+            cp "$artifact" "$output"
+          done
+          for required in win-x64-{standalone.zip,portable.zip,setup.exe} linux-x64-{standalone.tar.gz,portable.tar.gz} linux-x64.{deb,AppImage} macos-arm64-{standalone.tar.gz,portable.tar.gz} macos-arm64.dmg; do
+            test -s "release-assets/A.stand-$required"
+          done
+          node scripts/package-desktop.mjs --release-manifest release-assets
+
+      - name: Publish GitHub Release
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$ASTAND_RELEASE_TAG"
+          if gh release view "$tag" --json tagName >/dev/null; then
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            options=(--verify-tag --generate-notes)
+            if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
+            gh release create "$tag" release-assets/* "${options[@]}"
+          fi

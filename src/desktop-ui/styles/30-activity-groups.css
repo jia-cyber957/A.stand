@@ -1,0 +1,193 @@
+/* Pool A #16: Live Activity auto-grouping, sticky headers, collapse controls */
+
+/* ---------- Pinned "running" area ---------- */
+.act-pin-sec .act-item-project {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+/* ---------- "展开其余 N 条 ▾" inline fold buttons ---------- */
+.act-more-btn {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: center;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.act-more-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+/* ---------- Project groups ---------- */
+.act-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.act-group-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.act-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--ink);
+  text-align: left;
+  transition: background 120ms ease;
+}
+
+.act-group-head:hover {
+  background: var(--bg-hover);
+}
+
+.act-group-block.collapsed .act-group-head {
+  border-bottom-color: transparent;
+}
+
+.act-group-chev {
+  flex-shrink: 0;
+  width: 12px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ink-3);
+}
+
+.act-group-name {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.act-group-up {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.act-group-spacer {
+  flex: 1;
+  min-width: 4px;
+}
+
+.act-group-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--green);
+}
+
+.act-group-total {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+/* Anchor measurement: sticky headers are clamped to top:0, so the scroll keeper
+   temporarily drops them into the flow to snapshot the true viewport delta. */
+.act-rail-list.act-measuring .act-group-head {
+  position: static;
+}
+
+.act-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0 2px;
+}
+
+/* Running jobs stay double-highlighted inside their project group. */
+.act-group-body .act-item.running:not(.selected) {
+  border-color: var(--green-border);
+  background: var(--bg-elevated);
+}
+
+/* ---------- Rail footer "load more history" ---------- */
+.act-rail-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.act-foot-more {
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.act-foot-more:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.act-foot-more:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.act-foot-more.err {
+  border-color: var(--red-border);
+  color: var(--red);
+}
+
+/* ---------- Stream tail-window hint & live char counter ---------- */
+.act-stream-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.act-live-chars {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.9;
+}

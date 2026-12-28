@@ -43,14 +43,9 @@ All runtime scoping uses ephemeral mechanisms only: per-process environment vari
 
 ## 3. Sandbox & Git Worktree Boundaries (Per Engine) / 各引擎沙箱与 Git Worktree 边界
 
-Enforcement depends on what each upstream CLI exposes:
+Roles identify responsibilities, not privileges. **Both Oracle and Hephaestus can modify files.** The ordinary policy is workspace-write with a shared write mutex. Do not depend on review prompts to enforce isolation. Explicit host sandboxes, OS permissions, credential boundaries and the separate Hephaestus-only elevated-access opt-in still apply. For a no-write audit use an independently enforced environment.
 
-| Engine | `Oracle` (read-only) | `Hephaestus` (engineer) |
-| :--- | :--- | :--- |
-| **Codex CLI** | Native `read-only` sandbox flag | Native `workspace-write` (default) or opt-in `danger-full-access` |
-| **DeepSeek Harness (`dsh` / ACP)** | Fail-closed permission handler (denies/cancels write/exec permission requests) + prompt constraints | Allows workspace edits; respects write mutex / opt-in worktree |
-| **Claude Code CLI** | Read-only tool allowlist (`Read,Grep,Glob,LS,WebSearch`) + prompt constraints | Workspace edit/bash tools enabled; respects write mutex / opt-in worktree |
-| **Antigravity CLI (`agy`)** *(Experimental)* | Prompt-level read-only instructions only (no hard CLI sandbox flag yet) | Prompt-level instructions; respects write mutex / opt-in worktree |
+白泽也可以修改文件。需要严格只读时，请使用独立的宿主沙箱或操作系统权限，不要把角色名、审查指令或计划模式当成只读保障。
 
 - The **Master Hard Switch** is enforced inside the MCP server: when OFF, all delegation tools (`agent_relay_ask` / `agent_relay_review`) are hard-blocked and no new subagent jobs can be launched. (Explicit user-initiated UI checks such as **Test Connection**, **Fetch Models**, or Codex status reads still contact the selected CLI/endpoint when invoked.)
 - **Opt-in Git worktree isolation**: when **Git Worktree Parallel Writers** is enabled and the target is a Git checkout with an existing `HEAD`, a concurrent writer gets an isolated Git checkout at `<dataDir>/worktrees/<jobId>` on branch `astand/<jobId>`. Worktrees provide **Git checkout / branch isolation** (not an OS container). Clean worktrees with no local changes and no new commits are pruned automatically; dirty worktrees are retained for you to inspect, merge, and remove.
@@ -92,11 +87,11 @@ Please include: affected version/commit, your OS and Node.js version, the extern
 
 ## 5. Scope / 适用范围
 
-**In scope**: A.stand's own code — the MCP server (`src/server.mjs`), orchestrator, store/secrets handling, engine adapters (`src/engines/*`), the claim that the zero-mutation guarantee is upheld, secret leakage in UI payloads/logs, sandbox-flag bypasses, and worktree boundary escapes.
+**In scope**: A.stand's own code — the v2 daemon & MCP HTTP server (`src/daemon/*`), orchestrator, store/secrets handling, engine adapters (`src/engines/*`), the claim that the zero-mutation guarantee is upheld, secret leakage in UI payloads/logs, sandbox-flag bypasses, and worktree boundary escapes.
 
 **Out of scope**: vulnerabilities in the upstream engines themselves (report those to OpenAI Codex, Anthropic Claude Code, DeepSeek Harness, and Google Antigravity respectively); the behavior of models you deliberately connect (prompt injection originating from repository content you give a subagent); and issues that require pre-existing full local access to the machine's user account.
 
-**范围内**：A.stand 自身代码 —— MCP server（`src/server.mjs`）、编排器、存储与密钥处理、引擎适配器（`src/engines/*`）、零侵入保证被破坏、UI 载荷或日志中的密钥泄漏、沙箱参数绕过、worktree 边界逃逸。
+**范围内**：A.stand 自身代码 —— v2 守护进程与 MCP HTTP 服务（`src/daemon/*`）、编排器、存储与密钥处理、引擎适配器（`src/engines/*`）、零侵入保证被破坏、UI 载荷或日志中的密钥泄漏、沙箱参数绕过、worktree 边界逃逸。
 
 **范围外**：上游引擎自身的漏洞（请分别报告给 OpenAI Codex、Anthropic Claude Code、DeepSeek Harness、Google Antigravity）；你主动连接的模型的行为（例如来自仓库内容的提示注入）；以及需要预先获得本机用户账户完全访问权限才能触发的问题。
 

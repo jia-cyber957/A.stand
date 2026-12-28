@@ -10,8 +10,8 @@
  *
  * Recurring long-run doorbell:
  *   With `--long-run-min N` (N > 0, mirrors the `longRunCheckinMin` setting; 0 = off) the waiter
- *   also exits 5 with `[LONG_RUN_CHECKIN]` once a watched job has been running for N minutes since
- *   its durable checkpoint (or since start). The Lead decides, then re-runs the SAME command with
+ *   exits 5 with `[LONG_RUN_CHECKIN]` on a gatekeeper alert or an unscreened interval expiry.
+ *   A gatekeeper deferral renews the interval silently. The Lead decides, then re-runs the SAME command with
  *   `--rearm`; `--rearm` restarts the interval from now and persists the new anchor in
  *   `<dataDir>/jobs/<jobId>.checkpoint.json`. Without `--rearm` the persisted checkpoint keeps the
  *   original anchor, so a re-run is idempotent (no tight loop) until the interval really elapses.
@@ -24,13 +24,14 @@
  *   4  bad usage / no status file found
  *   5  long-run check-in interval reached for a still-running job (Lead decides + re-arms)
  */
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { readStatus, readLiveLimits, checkpointPath, readCheckpoint, writeCheckpoint, makeRearmToken, claimLongRunCheckin } from "./wait-job/io.mjs";
 
 const POLL_MS = 1500;
 const DEFAULT_STALL_SEC = 180;
 const MISSING_GRACE_MS = 15_000;
+const LONG_RUN_GATEKEEPER_GRACE_MS = 22_000; // 3s sweep + 2s git stat + 15s inspector + 1.5s snapshot polling
 const LONG_RUN_EXIT = 5;
 const TEXT_MAX = 160;
 
@@ -67,68 +68,6 @@ function parseArgs(argv) {
   if (!Number.isFinite(opts.longRunMin) || opts.longRunMin < 0) opts.longRunMin = 0;
   opts.longRunMin = Math.min(120, Math.round(opts.longRunMin));
   return opts;
-}
-
-function readJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function readStatus(dataDir, jobId) {
-  return readJson(path.join(dataDir, "jobs", `${jobId}.status.json`));
-}
-
-// Re-read settings.json live so mid-flight UI changes (e.g. 5min -> 15min or 0=off) apply immediately,
-// while respecting an explicit CLI --stall-sec unless settings.json is modified mid-flight.
-function readLiveLimits(dataDir, baseOpts, startedAt) {
-  const settingsFile = path.join(dataDir, "settings.json");
-  const s = readJson(settingsFile);
-  let stallSec = baseOpts.stallSec;
-  let longRunMin = baseOpts.longRunMin;
-  if (s && typeof s === "object" && !Array.isArray(s)) {
-    let modifiedAfterStart = false;
-    try {
-      modifiedAfterStart = fs.statSync(settingsFile).mtimeMs > startedAt;
-    } catch {}
-    const liveSilent = Number(s.silentCheckinMin);
-    if ((!baseOpts.stallSecExplicit || modifiedAfterStart) && Number.isFinite(liveSilent) && liveSilent >= 1 && liveSilent <= 30) {
-      stallSec = Math.max(60, Math.round(liveSilent * 60));
-    }
-    const liveLongRun = Number(s.longRunCheckinMin);
-    if (Number.isFinite(liveLongRun) && liveLongRun >= 0 && liveLongRun <= 120) {
-      longRunMin = Math.round(liveLongRun);
-    }
-  }
-  return { stallSec, stallMs: stallSec * 1000, longRunMin, longRunMs: longRunMin > 0 ? longRunMin * 60_000 : 0 };
-}
-
-function checkpointPath(dataDir, jobId) {
-  return path.join(dataDir, "jobs", `${jobId}.checkpoint.json`);
-}
-
-function readCheckpoint(dataDir, jobId) {
-  const raw = readJson(checkpointPath(dataDir, jobId));
-  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
-}
-
-// Atomic write so a concurrent doorbell never observes a half-written checkpoint.
-function writeCheckpoint(dataDir, jobId, next) {
-  const target = checkpointPath(dataDir, jobId);
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
-    fs.renameSync(tmp, target);
-    return true;
-  } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
-    return false;
-  }
 }
 
 function isProcessAlive(pid) {
@@ -196,11 +135,42 @@ function actionLine(snap, labels) {
   return `${labels.lastAction}=${oneLine(snap.lastSummary || "(none)", 120)}`;
 }
 
-function summaryLines(snap, status, labels) {
-  const sec = Math.round(Number(snap.elapsedSec) || 0);
+function isManualStop(snap) {
+  // Structured fields win. A free-text error is only consulted when the status file carries no
+  // stopReason at all, so a rate-limit/quota message that happens to contain "manual stop" can
+  // never be misreported as a user-requested stop.
+  const reason = String(snap.stopReason || "").trim().toLowerCase();
+  if (reason) return reason === "manual" || reason === "manual_stop";
+  const status = String(snap.status || "").trim().toLowerCase();
+  if (status === "stopped") return true;
+  if (snap.interruptRequested === true) return true;
+  return /stopped manually|manual stop/i.test(snap.error || "");
+}
+
+function interruptedReason(snap) {
+  if (isManualStop(snap)) return "manual stop requested";
+  if (snap.error) return oneLine(snap.error, 160);
+  const reason = String(snap.stopReason || "");
+  if (reason.startsWith("upstream") || /^(cancelled|canceled|interrupted)$/i.test(reason)) {
+    return oneLine(`upstream CLI cancelled (${reason})`, 160);
+  }
+  if (reason === "host_exit" || (snap.pid && !isProcessAlive(snap.pid))) return "host/MCP exited while running";
+  return "interrupted (no error recorded)";
+}
+
+function summaryLines(snap, status) {
+  const sec = Math.round(status === "running" && Number(snap.startedAt) > 0
+    ? Math.max(0, (Date.now() - normalizeTime(snap.startedAt)) / 1000)
+    : Number(snap.elapsedSec) || 0);
   const sid = oneLine(snap.sessionId || "(none)", 96);
   const logPath = oneLine(snap.logPath || "", TEXT_MAX);
   const outputPath = oneLine(snap.outputPath || "", TEXT_MAX);
+  if (status === "running") {
+    return [
+      `[RUNNING] ${snap.jobId} (${labelOf(snap)})${snap.suspended ? " [SUSPENDED_WAIT]" : ""} · ${sec}s`,
+      `  sessionId=${sid} · last=${oneLine(snap.lastSummary || "(none)", 120)} · log=${logPath || "(none)"}`,
+    ];
+  }
   if (status === "completed") {
     return [
       `[COMPLETED] ${snap.jobId} (${labelOf(snap)}) · ${sec}s`,
@@ -217,15 +187,15 @@ function summaryLines(snap, status, labels) {
   }
   return [
     `[INTERRUPTED] ${snap.jobId} (${labelOf(snap)}) · ${sec}s`,
-    `  sessionId=${sid} · reason=${oneLine(snap.error || "host/MCP exited while running", 160)}`,
-    `  last=${oneLine(snap.lastSummary || "(none)", 120)} · log=${logPath || "(none)"}`,
+    `  sessionId=${sid} · reason=${interruptedReason(snap)}`,
+    `  last=${oneLine(snap.lastSummary || "(none)", 120)} · log=${logPath || "(none)"}${outputPath ? ` · output=${outputPath}` : ""}`,
   ];
 }
 
 function normalizeStatus(raw) {
   if (raw === "completed") return "completed";
   if (raw === "failed" || raw === "error") return "error";
-  if (raw === "interrupted" || raw === "cancelled" || raw === "canceled") return "interrupted";
+  if (raw === "interrupted" || raw === "cancelled" || raw === "canceled" || raw === "stopped") return "interrupted";
   return "running";
 }
 
@@ -240,33 +210,14 @@ function printBlock(lines) {
 }
 
 // Re-arm token: persisted in the checkpoint so a restarted waiter/Lead can prove the interval reset.
-function makeRearmToken() {
-  try {
-    return `rearm_${crypto.randomBytes(8).toString("hex")}`;
-  } catch {
-    return `rearm_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  }
-}
-
-// Atomic claim so two doorbells watching the same job never emit duplicate long-run check-ins.
-function claimLongRunCheckin(dataDir, jobId, anchorAt) {
-  const target = path.join(dataDir, "jobs", `${jobId}.${anchorAt}.longrun.claim`);
-  try {
-    fs.writeFileSync(target, String(process.pid), { flag: "wx" });
-    return true;
-  } catch (err) {
-    return err?.code !== "EEXIST";
-  }
-}
-
-function rearmCommand(opts) {
+function rearmCommand(opts, rearm = true) {
   return [
     `node "${path.resolve(process.argv[1])}"`,
     `--data-dir "${opts.dataDir}"`,
-    `--stall-sec ${Math.round(opts.stallSec)}`,
+    rearm || opts.stallSecExplicit ? `--stall-sec ${Math.round(opts.stallSec)}` : "",
     opts.longRunMin > 0 ? `--long-run-min ${opts.longRunMin}` : "",
     opts.timeoutSec > 0 ? `--timeout-sec ${opts.timeoutSec}` : "",
-    "--rearm",
+    rearm ? "--rearm" : "",
     ...opts.jobIds,
   ].filter(Boolean).join(" ");
 }
@@ -285,20 +236,21 @@ function main() {
   // First observation per job (no durable checkpoint yet) seeds the long-run anchor.
   const observedAt = new Map();
   const rearmedThisRun = new Set();
+  const longRunGraceUntil = new Map();
 
   const finish = (code) => {
     clearInterval(timer);
-    process.exit(code);
+    process.exitCode = code;
   };
 
   // Long-run anchor: durable checkpoint first, then a --rearm reset, else the first observation.
   const longRunAnchor = (jobId, snap) => {
     const cp = readCheckpoint(dataDir, jobId);
     const cpAt = Number(cp?.longRunAnchorAt);
-    if (Number.isFinite(cpAt) && cpAt > 0) return { at: cpAt, cp };
     const seen = observedAt.get(jobId);
+    if (Number.isFinite(cpAt) && cpAt > 0) return { at: Math.max(cpAt, seen || 0), cp };
     if (seen) return { at: seen, cp };
-    const seed = Number(snap?.lastLongRunAt) || Number(snap?.startedAt) || Date.now();
+    const seed = normalizeTime(snap?.startedAt);
     observedAt.set(jobId, seed);
     return { at: seed, cp };
   };
@@ -336,10 +288,32 @@ function main() {
   const tick = () => {
     const live = readLiveLimits(dataDir, opts, startedAt);
     const liveOpts = { ...opts, stallSec: live.stallSec, longRunMin: live.longRunMin };
+    const snapshots = jobIds.map((jobId) => {
+      const snap = readStatus(dataDir, jobId);
+      const status = snap ? normalizeStatus(snap.status) : "waiting";
+      const hostExited = status === "running" && !isProcessAlive(snap.pid);
+      return { jobId, snap, status, hostExited };
+    });
+    if (jobIds.length > 1 && snapshots.some(({ status, hostExited, snap }) =>
+      status === "error" || status === "interrupted" || (hostExited && isManualStop(snap)))) {
+      const remaining = [];
+      for (const { jobId, snap, status, hostExited } of snapshots) {
+        if (!snap) {
+          printBlock([`[WAITING] ${jobId} · status.json not found`]);
+          continue;
+        }
+        printBlock(summaryLines(snap, hostExited ? "interrupted" : status));
+        if (status === "running" && !hostExited) remaining.push(jobId);
+      }
+      if (remaining.length) {
+        printBlock(["[REMAINING_JOBS]", rearmCommand({ ...liveOpts, dataDir, jobIds: remaining }, false)]);
+      }
+      finish(1);
+      return;
+    }
     const blockers = [];
     const results = [];
-    for (const jobId of jobIds) {
-      const snap = readStatus(dataDir, jobId);
+    for (const { jobId, snap, status, hostExited } of snapshots) {
       if (!snap) {
         if (Date.now() - startedAt > MISSING_GRACE_MS) {
           process.stderr.write(
@@ -353,18 +327,15 @@ function main() {
         continue;
       }
       const labels = labelsOf(snap);
-      const status = normalizeStatus(snap.status);
-      results.push(summaryLines(snap, status, labels));
-      if (status !== "running") continue;
-
-      // Host/MCP crashed: nobody will ever update this snapshot again.
-      if (!isProcessAlive(snap.pid)) {
+      if (hostExited && !isManualStop(snap)) {
         process.stdout.write(
           `[INTERRUPTED] ${jobId} MCP process ${snap.pid || "?"} exited · sessionId=${oneLine(snap.sessionId || "(none)", 96)} · last=${oneLine(snap.lastSummary || "(none)", 120)}\n`
         );
         finish(3);
         return;
       }
+      results.push(summaryLines(snap, hostExited ? "interrupted" : status));
+      if (status !== "running" || hostExited) continue;
 
       if (snap.stallAlert?.reason && (!opts.rearm || Number(snap.stallAlert.at) >= startedAt || Date.now() - startedAt >= live.stallMs)) {
         process.stdout.write(
@@ -388,12 +359,33 @@ function main() {
       if (live.longRunMs > 0) {
         // --rearm restarts the interval from now BEFORE the threshold is evaluated (never re-fire).
         maybeRearm(jobId, snap, live);
-        const { at, cp } = longRunAnchor(jobId, snap);
-        const elapsedMs = Date.now() - at;
-        if (elapsedMs >= live.longRunMs) {
-          const elapsedSec = Math.round((Date.now() - (Number(snap.startedAt) || Date.now())) / 1000);
+        let { at, cp } = longRunAnchor(jobId, snap);
+        const now = Date.now();
+        const renewalAt = Number(snap.lastLongRunAt);
+        if (Number.isFinite(renewalAt) && renewalAt > at) {
+          observedAt.set(jobId, renewalAt);
+          cp = { ...cp, version: 1, jobId, firstAt: cp?.firstAt || at, longRunAnchorAt: renewalAt, updatedAt: now };
+          writeCheckpoint(dataDir, jobId, cp);
+          at = renewalAt;
+          longRunGraceUntil.delete(jobId);
+        }
+        const alertAt = Number(snap.longRunAlert?.at);
+        const alert = Number.isFinite(alertAt) && alertAt >= at && alertAt !== cp?.longRunAlertAt
+          && (!opts.rearm || alertAt >= startedAt)
+          ? snap.longRunAlert : null;
+        const due = now - at >= live.longRunMs;
+        if (!due) longRunGraceUntil.delete(jobId);
+        if (due && !alert && snap.gatekeeperArmed === true) {
+          const graceUntil = longRunGraceUntil.get(jobId) ?? now + LONG_RUN_GATEKEEPER_GRACE_MS;
+          longRunGraceUntil.set(jobId, graceUntil);
+          if (now < graceUntil) {
+            blockers.push({ kind: "running", jobId, silentMs });
+            continue;
+          }
+        }
+        if (alert || due) {
+          const elapsedSec = Math.round((now - normalizeTime(snap.startedAt)) / 1000);
           const silentSec = Math.round(silentMs / 1000);
-          const now = Date.now();
           const token = makeRearmToken();
           // Advance the durable anchor so a plain re-run waits a fresh interval; the claim file
           // makes concurrent waiters idempotent for the same interval (no duplicate check-ins).
@@ -409,6 +401,7 @@ function main() {
             rearmCount: (Number(cp?.rearmCount) || 0) + 1,
             rearmAt: now,
             longRunAnchorAt: now,
+            ...(alert && { longRunAlertAt: alertAt }),
             longRunCheckinMin: live.longRunMin,
             stallSec: Math.round(live.stallSec),
             lastAction: snap.lastAction || cp?.lastAction || null,
@@ -424,6 +417,7 @@ function main() {
           process.stdout.write([
             `[LONG_RUN_CHECKIN] ${jobId} (${labelOf(snap)}) · ${labels.elapsed}=${elapsedSec}s · ${labels.silent}=${silentSec}s · ${labels.role}=${snap.role || "?"} · ${labels.title}=${oneLine(snap.title || "", 60)}`,
             `  ${labels.session}=${oneLine(snap.sessionId || "(none)", 96)} · ${action} · ${labels.log}=${oneLine(snap.logPath || "(none)", TEXT_MAX)}`,
+            ...(alert ? [`  gatekeeper=${oneLine(alert.verdict, 24)} · reason=${oneLine(alert.reason, TEXT_MAX)}`] : []),
             `  ${labels.interval}=${live.longRunMin}min · rearmToken=${token} · ${labels.checkpoint}=${checkpoint}`,
             `  ${labels.nextStep}: ${labels.decide}`,
             `  ${labels.rearmCmd}: ${cmd}`,
@@ -435,7 +429,7 @@ function main() {
           return;
         }
       } else {
-        maybeRearm(jobId, snap, live);
+        longRunGraceUntil.delete(jobId);
       }
       blockers.push({ kind: "running", jobId, silentMs });
     }

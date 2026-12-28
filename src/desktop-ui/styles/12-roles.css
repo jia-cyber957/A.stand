@@ -1,0 +1,474 @@
+/* ==========================================================================
+   Roles page
+   ========================================================================== */
+.master-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-xs);
+}
+
+.master-card.on {
+  border-color: var(--green-border);
+  background: linear-gradient(180deg, var(--green-soft), var(--bg-elevated) 62%);
+}
+
+.master-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+
+.master-card.on .master-icon {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: var(--green-border);
+}
+
+.master-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.master-title {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.master-desc {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  margin-top: 1px;
+  line-height: 1.45;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.role-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 14px 16px 10px;
+}
+
+.role-avatar {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.role-card.oracle .role-avatar {
+  color: var(--brand);
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+}
+
+.role-card.hephaestus .role-avatar {
+  color: var(--violet);
+  background: var(--violet-soft);
+  border-color: rgba(124, 58, 237, 0.2);
+}
+
+.role-head-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.role-name {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.role-sub {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.role-body {
+  padding: 4px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.role-desc {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  padding: 0 16px 12px;
+}
+
+.queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 8px 5px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+/* Pool A #47 方案 A: flat pool rows — no rank numbers, no drag grips, no primary highlight. */
+
+.queue-model {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.queue-model-name {
+  font-size: 12px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-model-meta {
+  font-size: 10px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.chip-btn {
+  min-width: 22px;
+  width: auto;
+  height: 22px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  border-radius: var(--r-xs);
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.chip-btn:hover {
+  background: var(--bg-active);
+  color: var(--ink);
+}
+
+.chip-btn.danger:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.add-slot-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  border-radius: var(--r-sm);
+  border: 1px dashed var(--border-strong);
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 550;
+  background: transparent;
+  transition: border-color 130ms ease, color 130ms ease, background 130ms ease;
+}
+
+.add-slot-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+/* Inline model picker (roles queue) */
+.queue-item-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  /* #29 — anchor for the picker popover: it hangs off the row / 添加备选 button and overlays the
+     siblings below instead of pushing them down. */
+  position: relative;
+}
+
+.queue-model {
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.queue-model:hover .queue-model-name {
+  color: var(--brand);
+}
+
+.model-picker {
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  /* #29 picker — a floating popover anchored to its row: it stacks above the queue rows /
+     添加备选 / 推理档位, caps its own height to the viewport and clips, so only the two inner
+     panes scroll and no item is ever painted outside the popover. */
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: min(520px, calc(100vh - 140px));
+  overflow: hidden;
+}
+
+/* #42a — quota-tip-clamp.js flips the popover above its row near the viewport bottom;
+   the sideways nudge and the nav-bound height cap are written as inline styles
+   (`left` / `max-height`) on the same element. The CSS cap below is only the
+   pre-JS fallback: flipped, the popover must also fit under the 38px topbar /
+   `.content` top edge, which depends on the anchor — hence the inline cap. */
+.model-picker.flip-up {
+  top: auto;
+  bottom: calc(100% + 5px);
+  max-height: min(520px, calc(100vh - 54px));
+}
+
+.model-picker > .search-field {
+  flex: 0 0 auto;
+}
+
+.picker-list {
+  max-height: min(232px, calc(100vh - 240px));
+  min-height: 0;
+  flex: 0 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 0;
+}
+
+.picker-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.picker-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-xs);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  text-align: left;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.picker-item:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.picker-item.selected {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.picker-item svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.picker-channel {
+  margin-left: auto;
+  max-width: 40%;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: var(--ink-3);
+}
+
+.dot.ok {
+  background: var(--green);
+}
+
+.dot.warn {
+  background: var(--amber);
+}
+
+.btn.active {
+  border-color: var(--border-strong);
+  background: var(--bg-active);
+  color: var(--ink);
+}
+
+.setting-inline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.setting-inline .setting-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-title {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.setting-desc {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+  margin-top: 1px;
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-box {
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.session-stats {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10.5px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.session-pill {
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--bg-active);
+  font-size: 10px;
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+/* Progress */
+.progress {
+  height: 5px;
+  border-radius: var(--r-pill);
+  background: var(--bg-active);
+  overflow: hidden;
+}
+
+.progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--green);
+  transition: width 320ms ease;
+}
+
+.progress.warn > span {
+  background: var(--amber);
+}
+
+.progress.danger > span {
+  background: var(--red);
+}
+
+.progress.brand > span {
+  background: var(--brand);
+}
+

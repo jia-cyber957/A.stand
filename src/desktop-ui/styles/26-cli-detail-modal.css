@@ -1,0 +1,271 @@
+/* ==========================================================================
+   Ultra-clean 3-Section CLI Detail Modal
+   ========================================================================== */
+.cli-detail-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cli-detail-logo {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.cli-detail-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.cli-detail-sec {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+@media (max-width: 600px) {
+  .cli-detail-sec {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}
+
+.cli-detail-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--ink-3);
+  padding-top: 6px;
+}
+
+.cli-detail-content {
+  min-width: 0;
+}
+
+.cli-detail-card {
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.cli-detail-acc-row {
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cli-detail-acc-row + .cli-detail-acc-row {
+  border-top: 1px solid var(--border);
+}
+
+.cli-detail-acc-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cli-detail-acc-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  max-width: 240px;
+}
+
+button.cli-detail-acc-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cli-detail-acc-edit > svg { flex-shrink: 0; color: var(--ink-3); }
+.cli-detail-acc-edit:hover > svg { color: var(--brand); }
+.cli-detail-acc-edit:disabled { opacity: 0.7; cursor: wait; }
+.cli-detail-acc-rename { flex: 0 1 210px; min-width: 90px; font-size: 12.5px; }
+
+/* Elastic gap: long account identities truncate instead of shoving status/switch off the row. */
+.cli-detail-acc-top > .spacer {
+  flex: 1 1 12px;
+  min-width: 8px;
+}
+
+.cli-acc-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+  color: #ffffff;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.cli-acc-check.on {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.cli-detail-quota {
+  padding-left: 26px;
+}
+
+.cli-detail-multi-tip {
+  padding: 7px 13px;
+  border-top: 1px solid var(--border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11px;
+}
+
+.cli-detail-add-btn {
+  width: 100%;
+  padding: 9px 13px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cli-detail-add-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.cli-detail-add-form {
+  padding: 9px 13px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cli-model-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cli-model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  transition: all 120ms ease;
+}
+
+.cli-model-pill:hover {
+  border-color: var(--brand-border);
+  color: var(--ink);
+}
+
+.cli-model-pill.selected {
+  border-style: solid;
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 560;
+}
+
+.cli-detail-queue-bar {
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+
+/* #34 — per-row ≡ pointer-events drag handle in the CLI detail account list */
+.cd-acc-grip {
+  display: flex;
+  align-items: center;
+  color: var(--ink-3);
+  cursor: grab;
+  flex: 0 0 auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.cd-acc-grip:hover { color: var(--ink); }
+.cd-acc-grip:active { cursor: grabbing; }
+
+/* #41 方案 A 素雅单行异常说明 + 折叠脱敏诊断（逐账号行内，不再底部罗列旧冷却条） */
+.cd-acc-note {
+  padding: 0 13px 10px 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cd-acc-note-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.cd-acc-note-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.cd-acc-diag {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 主 / 备1 / 备2 positional tag next to the circular quota widget */
+.cd-acc-pos {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}

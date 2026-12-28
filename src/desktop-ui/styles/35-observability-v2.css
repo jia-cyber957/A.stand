@@ -1,0 +1,379 @@
+/* #35 / INTERACTIONS 模块 10 — 观测 v2.1
+   （时间分段 + 统计设置 / 口径 KPI / 喜鹊风三盒链路 / 50 周热力图 / 引擎消耗行） */
+.obs-page { display: flex; flex-direction: column; gap: 16px; }
+
+.obs-range-bar { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.obs-range-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.obs-mode-badge {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 4px 10px;
+}
+.obs-calendar {
+  flex: 1 0 100%;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg-elevated);
+}
+.obs-calendar-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.obs-calendar-inputs { display: flex; gap: 12px; flex-wrap: wrap; }
+.obs-calendar-inputs .field-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.obs-calendar-inputs .input { width: 200px; }
+
+.obs-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .obs-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* #36 — the first KPI adds a raw-cache breakdown directly under the main number. */
+.obs-kpi-primary .kpi-value { font-size: 24px; }
+.obs-kpi-split {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.8em;
+  font-family: inherit;
+}
+.obs-kpi-split > span { white-space: nowrap; }
+
+/* The heatmap is a full-width row below the call chain (never squeezed into a narrow column). */
+.obs-heat { display: flex; flex-direction: column; min-width: 0; }
+
+.obs-chain-head { flex-wrap: wrap; }
+.obs-chain-live { font-size: 12px; color: var(--ink-3); }
+.obs-chain-count { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.obs-live-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--border-strong);
+  flex: 0 0 auto;
+}
+.obs-live-dot.on { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+
+/* Magpie-style three-box horizontal topology: upstream → A.stand hub → downstream engine. */
+.obs-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px 190px 34px minmax(0, 1.15fr);
+  gap: 8px;
+  align-items: stretch;
+  padding: 14px 16px 16px;
+  min-width: 0;
+}
+.obs-flow-box {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--bg-elevated);
+}
+.obs-flow-up { flex-direction: row; align-items: center; gap: 12px; }
+.obs-flow-avatar {
+  width: 40px; height: 40px;
+  flex: 0 0 40px;
+  display: grid; place-items: center;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  overflow: hidden;
+}
+/* #32 — upstream self-registered raster icon, fetched as a data URL (`img-src data:`). */
+.obs-flow-avatar img { display: block; width: 100%; height: 100%; object-fit: contain; background: transparent; }
+.obs-flow-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.obs-flow-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+.obs-flow-hint { font-size: 11px; line-height: 1.45; color: var(--ink-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.obs-flow-hub {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  padding: 12px 10px;
+  border: 2px solid var(--ink);
+  border-radius: var(--r-xl);
+}
+.obs-hub-logo {
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--ink);
+  color: var(--bg-elevated);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+.obs-hub-name { font-size: 13px; font-weight: 650; color: var(--ink); line-height: 1.1; }
+/* Local loopback gateway address (127.0.0.1:port) — monospace small print under the brand.
+   (The old `.obs-hub-sub` "调度中枢" label was replaced by this address line.) */
+.obs-hub-addr {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--ink-3);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.obs-policy-pill {
+  margin-top: 2px;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--ink-inverse);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.obs-policy-pill:hover { background: var(--accent-hover); }
+
+.obs-flow-link { display: flex; align-items: center; }
+.obs-flow-link span { display: block; width: 100%; height: 1px; background: var(--border-strong); }
+.obs-flow-link.active span { height: 2px; background: var(--green); }
+
+/* Process pool + OS memory watermark strip under the live call chain. */
+.obs-pool-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.obs-pool-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+.obs-pool-wm {
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+.obs-wm-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--border-strong);
+}
+.obs-wm-dot.green { background: var(--green); }
+.obs-wm-dot.yellow { background: var(--amber); }
+.obs-wm-dot.red { background: var(--red); }
+.obs-pool-quarantined { font-size: 10.5px; }
+
+.obs-flow-down { gap: 8px; }
+.obs-flow-down-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.obs-flow-model { max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }
+
+.obs-quota-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 8px;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.obs-quota-value { color: var(--ink-2); }
+.obs-quota-track {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.obs-quota-fill { display: block; height: 100%; border-radius: var(--r-pill); background: var(--green); }
+.obs-quota-fill.warn { background: var(--amber); }
+.obs-quota-fill.danger { background: var(--red); }
+
+.obs-flow-empty {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  min-height: 124px;
+  border-style: dashed;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+@media (max-width: 1000px) {
+  .obs-flow { grid-template-columns: minmax(0, 1fr); }
+  .obs-flow-link { display: none; }
+}
+
+.obs-heat-body {
+  --obs-heat-month-axis: 15px; /* month label line (12px) + its 3px margin */
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  padding: 12px 12px 4px;
+  min-width: 0;
+}
+.obs-heat-weekdays {
+  display: grid;
+  grid-template-rows: repeat(7, 12px);
+  gap: 2px;
+  padding-top: var(--obs-heat-month-axis);
+  font-size: 9.5px;
+  line-height: 12px;
+  color: var(--ink-3);
+  text-align: right;
+}
+.obs-heat-weekdays span { display: block; }
+.obs-heat-main { min-width: 0; }
+.obs-heat-months {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 3px;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--ink-3);
+  min-width: 0;
+}
+.obs-heat-month {
+  /* Anchored to one week column but allowed to paint its full short label; consecutive months
+     are always several columns apart, so max-content can never collide with the next label. */
+  width: max-content;
+  min-width: 0;
+  overflow: visible;
+  white-space: nowrap;
+}
+.obs-heat-grid {
+  display: grid;
+  grid-template-rows: repeat(7, 12px);
+  grid-auto-flow: column;
+  gap: 2px;
+  min-width: 0;
+}
+.obs-heat-cell { display: block; width: 100%; height: 12px; border-radius: 2px; background: var(--bg-subtle); }
+.obs-heat-cell.blank { background: transparent; }
+.obs-heat-cell.l1 { background: color-mix(in srgb, var(--green) 25%, var(--bg-subtle)); }
+.obs-heat-cell.l2 { background: color-mix(in srgb, var(--green) 45%, var(--bg-subtle)); }
+.obs-heat-cell.l3 { background: color-mix(in srgb, var(--green) 70%, var(--bg-subtle)); }
+.obs-heat-cell.l4 { background: var(--green); }
+.obs-heat-legend { display: flex; align-items: center; gap: 4px; padding: 0 12px 12px; }
+.obs-heat-legend .obs-heat-cell { width: 10px; height: 10px; flex: 0 0 10px; aspect-ratio: auto; }
+
+.obs-engine-list { display: flex; flex-direction: column; }
+.obs-engine-row {
+  display: grid; grid-template-columns: minmax(140px, 1.2fr) minmax(0, 2fr) auto;
+  align-items: center; gap: 12px;
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+}
+.obs-engine-row:last-child { border-bottom: 0; }
+.obs-engine-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; color: var(--ink); }
+.obs-engine-metrics { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+.obs-engine-metrics em { font-style: normal; color: var(--ink-3); margin-right: 4px; }
+.obs-engine-right { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink); }
+.obs-chain-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+
+/* #41 — 近期运行记录 6 列（角色 / 模型 / 引擎·账号 / 耗时 / 时间 / 状态），默认 5 条、
+   底部极简展开箭头，展开后列表内部滚轮；异常原位标记 + 行内轻展开报错。 */
+.obs-run-head6,
+.obs-run-row6 {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) 150px 72px 72px 110px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.obs-run-head6 {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ink-3);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.obs-run-right { text-align: right; }
+
+.obs-run-list { display: flex; flex-direction: column; }
+.obs-runs-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.obs-run-item { border-bottom: 1px solid var(--border); }
+.obs-run-item:last-child { border-bottom: 0; }
+
+.obs-run-row6 {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+.obs-run-row6.clickable {
+  cursor: pointer;
+}
+
+.obs-run-row6.clickable:hover { background: var(--bg-subtle); }
+
+.obs-run-status {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.obs-run-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 5px;
+}
+
+.obs-run-dot.amber { background: var(--amber); }
+.obs-run-dot.red { background: var(--red); }
+
+.obs-run-diag { padding: 0 12px 10px; }
+
+.obs-run-diag pre {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.obs-runs-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.obs-runs-toggle:hover { color: var(--ink); }
+
+.obs-runs-chevron { display: inline-flex; transition: transform 0.15s ease; }
+.obs-runs-chevron.open { transform: rotate(180deg); }

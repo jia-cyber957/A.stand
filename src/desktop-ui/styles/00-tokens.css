@@ -1,0 +1,225 @@
+/* ==========================================================================
+   A.stand v2 — Desktop Console
+   Magpie-inspired, fully offline stylesheet. Light theme is the default;
+   `html[data-theme="dark"]` swaps the token set. No external fonts, no CDN.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --bg-app: #fafafa;
+  --bg-sidebar: #f6f6f8;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f4f5f7;
+  --bg-hover: #efeff2;
+  --bg-active: #e7e8ec;
+  --bg-input: #ffffff;
+  --bg-code: #f5f6f8;
+  --bg-overlay: rgba(17, 24, 39, 0.34);
+
+  --border: #e8e9ed;
+  --border-strong: #d4d6dc;
+  --border-input: #dfe1e7;
+
+  --ink: #18181b;
+  --ink-2: #52525b;
+  --ink-3: #71717a;
+  --ink-inverse: #ffffff;
+
+  --accent: #18181b;
+  --accent-hover: #27272a;
+  --accent-soft: #f1f2f5;
+  --seg-active-bg: #18181b;
+  --seg-active-ink: #ffffff;
+  --seg-active-border: #18181b;
+  --seg-active-muted-bg: rgba(255, 255, 255, 0.16);
+  --seg-active-muted-ink: #ffffff;
+  --brand: #2563eb;
+  --brand-soft: rgba(37, 99, 235, 0.09);
+  --brand-border: rgba(37, 99, 235, 0.24);
+
+  --green: #10b981;
+  --green-soft: rgba(16, 185, 129, 0.1);
+  --green-border: rgba(16, 185, 129, 0.28);
+  --amber: #d97706;
+  --amber-soft: rgba(217, 119, 6, 0.1);
+  --amber-border: rgba(217, 119, 6, 0.26);
+  --red: #dc2626;
+  --red-soft: rgba(220, 38, 38, 0.08);
+  --red-border: rgba(220, 38, 38, 0.24);
+  --violet: #7c3aed;
+  --violet-soft: rgba(124, 58, 237, 0.09);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.035);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 8px 24px rgba(17, 24, 39, 0.08), 0 2px 6px rgba(17, 24, 39, 0.05);
+  --shadow-lg: 0 24px 60px rgba(17, 24, 39, 0.18), 0 6px 16px rgba(17, 24, 39, 0.08);
+
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-pill: 999px;
+
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", Roboto, Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", "JetBrains Mono", Consolas,
+    "Liberation Mono", monospace;
+
+  --sidebar-w: 224px;
+  --sidebar-w-collapsed: 64px;
+  --header-h: 50px;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #131417;
+  --bg-sidebar: #17181c;
+  --bg-elevated: #1b1d21;
+  --bg-subtle: #1d1f24;
+  --bg-hover: #24262c;
+  --bg-active: #2b2e35;
+  --bg-input: #1d1f24;
+  --bg-code: #1a1c20;
+  --bg-overlay: rgba(0, 0, 0, 0.58);
+
+  --border: #2a2d34;
+  --border-strong: #383c45;
+  --border-input: #33373f;
+
+  --ink: #f3f4f6;
+  --ink-2: #b4bcc8;
+  --ink-3: #8c95a6;
+  --ink-inverse: #0b0c0f;
+
+  --accent: #f3f4f6;
+  --accent-hover: #ffffff;
+  --accent-soft: #24262c;
+  --seg-active-bg: #f3f4f6;
+  --seg-active-ink: #111827;
+  --seg-active-border: #f3f4f6;
+  --seg-active-muted-bg: #d1d5db;
+  --seg-active-muted-ink: #111827;
+  --brand: #60a5fa;
+  --brand-soft: rgba(96, 165, 250, 0.13);
+  --brand-border: rgba(96, 165, 250, 0.3);
+
+  --green: #34d399;
+  --green-soft: rgba(52, 211, 153, 0.13);
+  --green-border: rgba(52, 211, 153, 0.3);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.13);
+  --amber-border: rgba(251, 191, 36, 0.3);
+  --red: #f87171;
+  --red-soft: rgba(248, 113, 113, 0.13);
+  --red-border: rgba(248, 113, 113, 0.3);
+  --violet: #a78bfa;
+  --violet-soft: rgba(167, 139, 250, 0.14);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.62), 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-app);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: auto;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+a {
+  color: var(--brand);
+  text-decoration: none;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol {
+  margin: 0;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+::selection {
+  background: var(--brand-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+/* ---------- Scrollbars ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--r-pill);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-3);
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+

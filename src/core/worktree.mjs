@@ -1,26 +1,28 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  removeLinkManifest,
+  sameCanonicalPath,
+  toPosixRel,
+} from "./worktree-links.mjs";
+import {
+  hasCheckoutIdentity,
+  isInsideDir,
+  parseWorktreeRecords,
+  realpathSameNamespace,
+  retentionReasonFor,
+  worktreeIdentityIssue,
+} from "./worktree-identity.mjs";
+import { git, hasGitMarker } from "./worktree/git.mjs";
+import {
+  hydrateWorktree,
+  readLinkManifest,
+  restoreCwdDirs,
+  unlinkWorktreeLinks,
+} from "./worktree/hydration.mjs";
+import { commitWorktreeWip, worktreeStatusEntries } from "./worktree/wip.mjs";
 
-function git(cwd, args, timeout = 5000) {
-  // Shared/SMB repositories commonly trip Git's dubious-ownership guard; `safe.directory=*` keeps
-  // worktree isolation working without mutating the user's global Git config.
-  return execFileSync("git", ["-c", "safe.directory=*", ...args], {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-    timeout,
-  });
-}
-
-/** Windows path namespace: `drive` (Z:\...), `unc` (\\host\share\...) or `posix`. */
-function pathNamespace(value) {
-  const raw = String(value || "");
-  if (/^[\\/]{2}[^\\/]/.test(raw)) return "unc";
-  if (/^[A-Za-z]:[\\/]/.test(raw) || /^[A-Za-z]:$/.test(raw)) return "drive";
-  return "posix";
-}
+export { isWorktreeUsable, parseWorktreeRecords } from "./worktree-identity.mjs";
 
 /** Normalize `git rev-parse --show-prefix` output to a native relative path ("" at repo root). */
 export function relSubdirFromPrefix(prefix) {
@@ -43,24 +45,6 @@ export function resolveRepoRootFromPrefix(dir, relSubdir = "") {
   const segments = String(relSubdir || "").split(/[\\/]+/).filter(Boolean);
   for (let i = 0; i < segments.length; i++) root = path.dirname(root);
   return path.normalize(root);
-}
-
-function hasGitMarker(root) {
-  if (!root) return false;
-  try {
-    return fs.existsSync(path.join(root, ".git"));
-  } catch {
-    return false;
-  }
-}
-
-function realpathSameNamespace(cwd) {
-  try {
-    const real = fs.realpathSync.native ? fs.realpathSync.native(cwd) : fs.realpathSync(cwd);
-    return real && pathNamespace(real) === pathNamespace(cwd) ? real : "";
-  } catch {
-    return "";
-  }
 }
 
 export function detectGitRepo(cwd) {
@@ -91,172 +75,274 @@ export function detectGitRepo(cwd) {
   }
 }
 
-const LINKABLE_DEP_DIRS = [
-  { name: "node_modules" },
-  { name: ".venv" },
-  { name: "venv" },
-  { name: "env", requireChild: "pyvenv.cfg" },
-  { name: "vendor" },
-  { name: ".bundle" },
-  { name: ".pnpm-store" },
-];
-
-const COPYABLE_LOCAL_FILES = [
-  ".env",
-  ".env.local",
-  ".env.development",
-  ".env.development.local",
-  ".env.test",
-  ".env.test.local",
-  "config.local.json",
-  "settings.local.json",
-  ".npmrc",
-];
-
-const MAX_COPY_BYTES = 256 * 1024;
-const MAX_INCLUDE_COPY_BYTES = 2 * 1024 * 1024;
-
-function isGitIgnored(repoRoot, relPath) {
+/**
+ * Rebuild a missing/removed dedicated worktree from its recorded branch. Identity is checked
+ * before touching the filesystem: same job branch, same repository, branch not checked out,
+ * and the target path is absent or empty. Unknown non-empty state is never cleared.
+ */
+export function rebuildJobWorktree({ dataDir, worktreeRoot: recordedRoot, repoRoot, branch, baseHead, relSubdir = "", jobId }) {
+  const recovery = {
+    ...(jobId && { jobId }), ...(branch && { branch }), ...(recordedRoot && { worktreeRoot: recordedRoot }),
+    ...(repoRoot && { repoRoot }), ...(baseHead && { baseHead }),
+  };
+  const fail = (error) => ({
+    ok: false, status: "worktree_rebuild_failed", error, recovery,
+    text: `[WORKTREE_REBUILD_FAILED] ${error} Recovery point: ${JSON.stringify(recovery)}`,
+  });
   try {
-    git(repoRoot, ["check-ignore", "-q", "--", relPath.replace(/\\/g, "/")], 3000);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function safeRelPath(raw) {
-  const norm = path.normalize(String(raw || "").trim().replace(/^[/\\]+/, ""));
-  if (!norm || norm === "." || norm === ".." || norm.startsWith(`..${path.sep}`) || path.isAbsolute(norm)) {
-    return "";
-  }
-  const first = norm.split(path.sep)[0];
-  if (first === ".git") return "";
-  return norm;
-}
-
-function readWorktreeInclude(repoRoot) {
-  const fp = path.join(repoRoot, ".worktreeinclude");
-  if (!fs.existsSync(fp)) return [];
-  try {
-    return fs
-      .readFileSync(fp, "utf8")
-      .split(/\r?\n/)
-      .map((line) => line.replace(/#.*$/, "").trim())
-      .map(safeRelPath)
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-function linkDirSafe(src, dst) {
-  if (fs.lstatSync(dst, { throwIfNoEntry: false })) return false;
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  const type = process.platform === "win32" ? "junction" : "dir";
-  fs.symlinkSync(src, dst, type);
-  return true;
-}
-
-function copyFileSafe(src, dst, maxBytes) {
-  if (fs.lstatSync(dst, { throwIfNoEntry: false })) return false;
-  const st = fs.lstatSync(src, { throwIfNoEntry: false });
-  if (!st || !st.isFile() || st.size > maxBytes) return false;
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  fs.copyFileSync(src, dst);
-  return true;
-}
-
-// Tracks exact relative paths symlinked/junctioned by hydrateWorktree per worktreeRoot
-// (kept off the returned wt object to preserve its plain shape).
-const HYDRATED_LINKS = new Map(); // worktreeRoot -> Set<string> (POSIX-normalized rel paths)
-
-function toPosixRel(rel) {
-  return String(rel || "").replace(/\\/g, "/").replace(/\/+$/, "");
-}
-
-function isInsideDir(rootReal, targetPath) {
-  const rel = path.relative(rootReal, targetPath);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-function hydrateWorktree({ repoRoot, worktreeRoot, relSubdir = "" }) {
-  const bases = relSubdir ? ["", relSubdir] : [""];
-  const seen = new Set();
-  const createdLinks = new Set();
-
-  for (const base of bases) {
-    for (const dep of LINKABLE_DEP_DIRS) {
-      const rel = base ? path.join(base, dep.name) : dep.name;
-      if (seen.has(rel)) continue;
-      seen.add(rel);
-      const src = path.join(repoRoot, rel);
-      const st = fs.lstatSync(src, { throwIfNoEntry: false });
-      if (!st || !st.isDirectory()) continue;
-      if (dep.requireChild && !fs.existsSync(path.join(src, dep.requireChild))) continue;
-      if (!isGitIgnored(repoRoot, rel)) continue;
-      try {
-        if (linkDirSafe(src, path.join(worktreeRoot, rel))) createdLinks.add(toPosixRel(rel));
-      } catch {}
+    const cleanJobId = String(jobId || "").trim();
+    if (!/^[a-zA-Z0-9_-]{3,48}$/.test(cleanJobId)) return fail("Invalid job id for worktree recovery.");
+    if (!dataDir || !repoRoot) return fail("Missing dataDir/repoRoot for worktree recovery.");
+    if (!branch || branch !== `astand/${cleanJobId}`) return fail("The recorded branch does not belong to this job.");
+    const expectedRoot = path.resolve(dataDir, "worktrees", cleanJobId);
+    if (recordedRoot && !sameCanonicalPath(recordedRoot, expectedRoot)) {
+      return fail("The recorded worktree path is not this job's dedicated checkout.");
     }
-
-    for (const fname of COPYABLE_LOCAL_FILES) {
-      const rel = base ? path.join(base, fname) : fname;
-      if (seen.has(rel)) continue;
-      seen.add(rel);
-      const src = path.join(repoRoot, rel);
-      const st = fs.lstatSync(src, { throwIfNoEntry: false });
-      if (!st || !st.isFile()) continue;
-      if (!isGitIgnored(repoRoot, rel)) continue;
-      try {
-        copyFileSafe(src, path.join(worktreeRoot, rel), MAX_COPY_BYTES);
-      } catch {}
+    if (!hasGitMarker(repoRoot) || !fs.lstatSync(repoRoot, { throwIfNoEntry: false })?.isDirectory()) {
+      return fail("The original repository is no longer available.");
     }
-  }
-
-  // Optional .worktreeinclude (Cursor / Claude Code convention) for extra ignored local deps/configs.
-  for (const rel of readWorktreeInclude(repoRoot)) {
-    if (seen.has(rel)) continue;
-    seen.add(rel);
-    const src = path.join(repoRoot, rel);
-    const st = fs.lstatSync(src, { throwIfNoEntry: false });
-    if (!st) continue;
-    if (!isGitIgnored(repoRoot, rel)) continue;
-    try {
-      if (st.isDirectory()) {
-        if (linkDirSafe(src, path.join(worktreeRoot, rel))) createdLinks.add(toPosixRel(rel));
-      } else if (st.isFile()) {
-        copyFileSafe(src, path.join(worktreeRoot, rel), MAX_INCLUDE_COPY_BYTES);
+    // Repo identity, not just "some .git exists": the recorded root must still be the toplevel of
+    // the repository so a tampered/renamed record cannot rebuild into an unrelated repository.
+    let repoTop = "";
+    try { repoTop = git(repoRoot, ["rev-parse", "--show-toplevel"], 10_000).trim(); } catch {}
+    if (!repoTop || !sameCanonicalPath(repoTop, repoRoot)) {
+      return fail("The recorded repository root no longer matches the Git repository identity.");
+    }
+    // The branch must never be checked out in another live worktree of the same repository.
+    // A stale registration whose directory is gone (or whose `.git` marker is broken) is not a
+    // live checkout: it is this job's own leftover. It is re-used by the targeted
+    // `git worktree add --force` below — no global prune, no other worktree or branch is touched.
+    const branchRef = `refs/heads/${branch}`;
+    let checkedOut = null;
+    for (const record of parseWorktreeRecords(repoRoot)) {
+      if (record.branch !== branchRef) continue;
+      const live = fs.existsSync(path.join(record.dir, ".git"));
+      if (live && !record.prunable) {
+        checkedOut = { dir: record.dir, branch: record.branch };
+        break;
       }
+      if (!sameCanonicalPath(record.dir, expectedRoot)) {
+        // A stale registration of THIS branch in a different directory is not ours to touch.
+        checkedOut = { dir: record.dir, branch: record.branch };
+        break;
+      }
+    }
+    if (checkedOut) return fail(`The job branch is already checked out at ${checkedOut.dir}.`);
+    if (expectedRoot && !sameCanonicalPath(path.resolve(repoRoot), expectedRoot) && isInsideDir(path.resolve(dataDir, "worktrees"), expectedRoot)) {
+      // expected
+    } else {
+      return fail("The worktree path escapes the dedicated worktrees directory.");
+    }
+    const existing = fs.lstatSync(expectedRoot, { throwIfNoEntry: false });
+    if (existing) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) return fail("The recovery path exists and is not a directory.");
+      if (fs.readdirSync(expectedRoot).length > 0) {
+        return fail("The recovery path already contains unregistered files; refusing to clear unknown state.");
+      }
+      // An empty directory is explicitly allowed by the contract; Git still requires the path
+      // to be absent, so remove only that provably empty placeholder.
+      fs.rmdirSync(expectedRoot);
+    }
+    let branchExists = false;
+    try {
+      git(repoRoot, ["rev-parse", "--verify", "--quiet", branchRef], 10_000);
+      branchExists = true;
     } catch {}
+    if (!branchExists) {
+      if (!baseHead) return fail("The job branch and its base commit are both gone.");
+      let baseExists = false;
+      try { git(repoRoot, ["cat-file", "-e", `${baseHead}^{commit}`], 10_000); baseExists = true; } catch {}
+      if (!baseExists) {
+        return fail("The recorded base commit is not in the recorded repository; refusing to rebuild from a different repository.");
+      }
+    }
+    if (branchExists && baseHead) {
+      try {
+        git(repoRoot, ["merge-base", "--is-ancestor", baseHead, branchRef], 10_000);
+      } catch (error) {
+        if (error?.status === 1) {
+          return fail("The recorded base commit is not an ancestor of the recorded job branch; refusing to rebuild from a different repository.");
+        }
+        return fail(`The recorded base commit cannot be verified in the recorded repository (${error?.message || error}).`);
+      }
+    }
+    fs.mkdirSync(path.dirname(expectedRoot), { recursive: true });
+    // `--force` re-uses this job's own stale registration (the directory is proven empty or
+    // absent) instead of failing with "missing but already registered worktree".
+    if (branchExists) git(repoRoot, ["worktree", "add", "--force", expectedRoot, branch], 60_000);
+    else git(repoRoot, ["worktree", "add", "-b", branch, expectedRoot, baseHead], 60_000);
+    const wt = {
+      worktreeRoot: expectedRoot,
+      effectiveCwd: path.join(expectedRoot, relSubdir),
+      branch,
+      repoRoot,
+      baseHead: baseHead || git(repoRoot, ["rev-parse", `${branchRef}^`]).trim(),
+      dataDir: path.resolve(dataDir),
+      jobId: cleanJobId,
+      relSubdir,
+      rebuilt: true,
+    };
+    restoreCwdDirs(expectedRoot, relSubdir);
+    hydrateWorktree({ repoRoot, worktreeRoot: expectedRoot, relSubdir, dataDir: wt.dataDir, jobId: cleanJobId });
+    // Postcondition: the freshly added checkout must prove the same identity the rebuild was
+    // authorised for (registration, actual astand/<jobId> branch, repo and working cwd).
+    const rebuiltIssue = worktreeIdentityIssue(wt, { requireWorkingCwd: true });
+    if (rebuiltIssue) {
+      return fail(`The rebuilt checkout did not verify as this job's registered worktree (${rebuiltIssue}).`);
+    }
+    return { ok: true, wt };
+  } catch (error) {
+    return fail(error?.message || String(error));
   }
-
-  if (createdLinks.size > 0) HYDRATED_LINKS.set(worktreeRoot, createdLinks);
 }
 
-function unlinkWorktreeLinks(worktreeRoot) {
-  const links = HYDRATED_LINKS.get(worktreeRoot);
-  if (!links || links.size === 0) return;
-  const rootReal = fs.realpathSync(worktreeRoot);
-  for (const posixRel of links) {
-    const p = path.join(worktreeRoot, ...posixRel.split("/"));
-    const st = fs.lstatSync(p, { throwIfNoEntry: false });
-    if (!st) continue;
-    if (!st.isSymbolicLink()) continue;
-    const parentReal = fs.realpathSync(path.dirname(p));
-    if (!isInsideDir(rootReal, parentReal)) {
-      throw new Error(`Refusing to unlink hydration link outside worktree: ${p}`);
+export function finalizeJobWorktree(wt, { autoWip = false } = {}) {
+  const { worktreeRoot, repoRoot, branch, baseHead } = wt || {};
+  const dataDir = wt?.dataDir || "";
+  const jobId = wt?.jobId || (String(branch || "").startsWith("astand/") ? String(branch).slice(7) : "");
+  const retain = (reason, extra = {}) => ({
+    kept: true, pruned: false, reason, branch, worktreeRoot, changedFilesCount: 0, commitsCount: 0, ...extra,
+  });
+  if (wt?.teardownUnverified) return retain("teardown_unverified");
+  // #45: nothing is committed, unlinked or removed until the real checkout is proven to be this
+  // job's registered astand/<jobId> branch inside the recorded repository and cwd.
+  const initialIssue = worktreeIdentityIssue(wt);
+  if (initialIssue) return retain(retentionReasonFor(initialIssue));
+  if (!hasCheckoutIdentity(repoRoot, worktreeRoot)) return retain("identity_mismatch");
+
+  const manifest = readLinkManifest(worktreeRoot, { dataDir, jobId });
+  const registeredRels = new Set(manifest.links.map((entry) => toPosixRel(entry?.rel)).filter(Boolean));
+  const linkRels = new Set(manifest.links
+    .filter((entry) => entry?.kind !== "copy")
+    .map((entry) => toPosixRel(entry?.rel)).filter(Boolean));
+  const readStatus = () => {
+    const rows = worktreeStatusEntries(worktreeRoot);
+    let count = 0;
+    const unregistered = [];
+    for (const { code, relPath } of rows) {
+      // In porcelain -z, renames and copies have a second, NUL-delimited path.
+      if (/[RC]/.test(code)) {
+        count++;
+        continue;
+      }
+      // On POSIX, Git's directory-only ignore patterns (e.g. `node_modules/`) do not ignore a symlink.
+      // Skip verified hydration symlinks we created so clean worktrees still prune cleanly.
+      if (code === "??" && linkRels.has(relPath)) {
+        const p = path.join(worktreeRoot, ...relPath.split("/"));
+        const st = fs.lstatSync(p, { throwIfNoEntry: false });
+        if (st?.isSymbolicLink()) continue;
+      }
+      if (!registeredRels.has(relPath)) unregistered.push(relPath);
+      count++;
     }
+    return { count, unregistered };
+  };
+  /**
+   * Unregistered ignored/untracked files are user data. They are detected with `--ignored=matching`
+   * and keep the worktree alive; only registered hydration links/copies may be removed.
+   */
+  const readUnregisteredIgnored = () => {
+    const rows = worktreeStatusEntries(worktreeRoot, { includeIgnored: true });
+    const unregistered = [];
+    for (const { code, relPath } of rows) {
+      if (registeredRels.has(relPath)) continue;
+      if (code === "!!") { unregistered.push(relPath); continue; }
+      if (code === "??") {
+        const p = path.join(worktreeRoot, ...relPath.split("/"));
+        const st = fs.lstatSync(p, { throwIfNoEntry: false });
+        if (st?.isSymbolicLink()) continue;
+        unregistered.push(relPath);
+      }
+    }
+    return [...new Set(unregistered)];
+  };  const branchRef = `refs/heads/${branch}`;
+  const atBaseTip = () => {
     try {
-      fs.unlinkSync(p);
+      return git(repoRoot, ["rev-parse", "--verify", branchRef]).trim() === baseHead;
     } catch {
-      fs.rmdirSync(p);
+      return false;
     }
-    if (fs.lstatSync(p, { throwIfNoEntry: false })) {
-      throw new Error(`Failed to unlink hydration link before worktree removal: ${p}`);
+  };
+  const commitsSinceBase = () => Number(git(worktreeRoot, ["rev-list", "--count", `${baseHead}..HEAD`]).trim());
+
+  let changedFilesCount = readStatus().count;
+  let commitsCount = commitsSinceBase();
+  let wipCommit = "";
+  if (autoWip && changedFilesCount > 0) {
+    const saved = commitWorktreeWip(wt);
+    if (!saved.ok) {
+      return {
+        kept: true, pruned: false, reason: "wip_commit_failed", branch, worktreeRoot,
+        changedFilesCount, commitsCount, error: saved.error,
+      };
+    }
+    wipCommit = saved.commit;
+    changedFilesCount = readStatus().count;
+    commitsCount = commitsSinceBase();
+  }
+  if (changedFilesCount === 0 && commitsCount === 0) {
+    // HEAD may have moved to a different branch. Check the job branch before deleting it.
+    try {
+      commitsCount = Number(git(repoRoot, ["rev-list", "--count", `${baseHead}..${branchRef}`]).trim());
+    } catch (error) {
+      if (!atBaseTip()) return retain("branch_tip_changed");
+      throw error;
     }
   }
-  HYDRATED_LINKS.delete(worktreeRoot);
+  const cleanButCommitted = autoWip && changedFilesCount === 0 && commitsCount > 0;
+  if ((changedFilesCount || commitsCount) && !cleanButCommitted) {
+    return { kept: true, pruned: false, branch, worktreeRoot, changedFilesCount, commitsCount, ...(wipCommit && { wipCommit }) };
+  }
+  // An unregistered ignored/untracked file is user data: the worktree, its branch and the file
+  // are all kept, and the caller reports a readable recovery instruction.
+  const unregistered = readUnregisteredIgnored();
+  if (unregistered.length) {
+    return retain("unregistered_files", {
+      changedFilesCount, commitsCount, unregisteredFiles: unregistered, ...(wipCommit && { wipCommit }),
+    });
+  }
+  if (!atBaseTip() && !cleanButCommitted) return retain("branch_tip_changed");
+  if (!hasCheckoutIdentity(repoRoot, worktreeRoot)) return retain("identity_mismatch");
+  const preUnlinkIssue = worktreeIdentityIssue(wt);
+  if (preUnlinkIssue) return retain(retentionReasonFor(preUnlinkIssue));
+  const unlink = unlinkWorktreeLinks(worktreeRoot, { dataDir, jobId });
+  if (unlink.skipped.length) {
+    return retain("links_unverified", { changedFilesCount, commitsCount, skippedLinks: unlink.skipped, ...(wipCommit && { wipCommit }) });
+  }
+  // Last hop, before anything is deleted: this record must point at this job's own dedicated
+  // branch and checkout inside the same repository. A tampered record never deletes anything.
+  if (!jobId || branch !== `astand/${jobId}`) {
+    return retain("branch_not_owned", { changedFilesCount, commitsCount, ...(wipCommit && { wipCommit }) });
+  }
+  if (!hasCheckoutIdentity(repoRoot, worktreeRoot)) return retain("identity_mismatch");
+  const preRemoveIssue = worktreeIdentityIssue(wt);
+  if (preRemoveIssue) return retain(retentionReasonFor(preRemoveIssue));
+  // The branch must not be checked out in ANOTHER worktree of this repository.
+  const branchCheckedOutElsewhere = parseWorktreeRecords(repoRoot).some((record) =>
+    record.branch === branchRef && !sameCanonicalPath(record.dir, worktreeRoot));
+  if (branchCheckedOutElsewhere) return retain("branch_checked_out");
+  try {
+    git(repoRoot, ["worktree", "remove", worktreeRoot], 60_000);
+  } catch {
+    return retain("dirty_worktree", { changedFilesCount, commitsCount, ...(wipCommit && { wipCommit }) });
+  }
+  if (cleanButCommitted) {
+    removeLinkManifest(dataDir, jobId);
+    return {
+      kept: true, pruned: false, removed: true, branch, worktreeRoot,
+      changedFilesCount: 0, commitsCount, ...(wipCommit && { wipCommit }),
+    };
+  }
+  if (!atBaseTip()) return retain("branch_tip_changed");
+  try {
+    // Enforce the expected tip inside Git's ref transaction as well as at the precheck.
+    git(repoRoot, ["update-ref", "--no-deref", "-d", branchRef, baseHead]);
+  } catch (error) {
+    if (!atBaseTip()) return retain("branch_tip_changed");
+    throw error;
+  }
+  removeLinkManifest(dataDir, jobId);
+  return { kept: false, pruned: true };
 }
 
 export function createJobWorktree({ dataDir, repoRoot, relSubdir = "", jobId }) {
@@ -271,59 +357,17 @@ export function createJobWorktree({ dataDir, repoRoot, relSubdir = "", jobId }) 
     branch,
     repoRoot,
     baseHead,
+    dataDir: path.resolve(dataDir),
+    jobId,
+    relSubdir,
   };
   try {
     // Git omits empty and untracked directories. Recreate only the cwd's directory path.
-    let dir = worktreeRoot;
-    for (const component of relSubdir.split(path.sep).filter(Boolean)) {
-      dir = path.join(dir, component);
-      const entry = fs.lstatSync(dir, { throwIfNoEntry: false });
-      if (!entry) fs.mkdirSync(dir);
-      else if (!entry.isDirectory()) throw new Error(`Worktree cwd is not a directory: ${dir}`);
-    }
-    hydrateWorktree({ repoRoot, worktreeRoot, relSubdir });
+    restoreCwdDirs(worktreeRoot, relSubdir);
+    hydrateWorktree({ repoRoot, worktreeRoot, relSubdir, dataDir: wt.dataDir, jobId });
     return wt;
   } catch (err) {
     try { finalizeJobWorktree(wt); } catch {}
     throw err;
   }
-}
-
-export function finalizeJobWorktree(wt) {
-  const { worktreeRoot, repoRoot, branch, baseHead } = wt;
-  const links = HYDRATED_LINKS.get(worktreeRoot);
-  const status = git(worktreeRoot, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"], 60_000);
-  const entries = status.split("\0");
-  let changedFilesCount = 0;
-  for (let i = 0; i < entries.length - 1; i++) {
-    const line = entries[i];
-    const code = line.slice(0, 2);
-    const relPath = toPosixRel(line.slice(3));
-    // In porcelain -z, renames and copies have a second, NUL-delimited path.
-    if (/[RC]/.test(code)) {
-      changedFilesCount++;
-      i++;
-      continue;
-    }
-    // On POSIX, Git's directory-only ignore patterns (e.g. `node_modules/`) do not ignore a symlink.
-    // Skip verified hydration symlinks we created so clean worktrees still prune cleanly.
-    if (code === "??" && links?.has(relPath)) {
-      const p = path.join(worktreeRoot, ...relPath.split("/"));
-      const st = fs.lstatSync(p, { throwIfNoEntry: false });
-      if (st?.isSymbolicLink()) continue;
-    }
-    changedFilesCount++;
-  }
-  let commitsCount = Number(git(worktreeRoot, ["rev-list", "--count", `${baseHead}..HEAD`]).trim());
-  if (changedFilesCount === 0 && commitsCount === 0) {
-    // HEAD may have moved to a different branch. Check the job branch before deleting it.
-    commitsCount = Number(git(repoRoot, ["rev-list", "--count", `${baseHead}..refs/heads/${branch}`]).trim());
-  }
-  if (changedFilesCount || commitsCount) {
-    return { kept: true, pruned: false, branch, worktreeRoot, changedFilesCount, commitsCount };
-  }
-  unlinkWorktreeLinks(worktreeRoot);
-  git(repoRoot, ["worktree", "remove", "--force", worktreeRoot], 60_000);
-  git(repoRoot, ["branch", "-D", branch]);
-  return { kept: false, pruned: true };
 }

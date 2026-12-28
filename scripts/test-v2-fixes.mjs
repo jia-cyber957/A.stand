@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   acpCwdEquivalent,
+  captureAcpProjectionBaseline,
   evaluateAcpProjectionUsage,
   isLeakedToolCallsOutput,
   parseAcpProjectionRecord,
@@ -79,6 +80,45 @@ const BASELINE = {
   step: 1,
   totals: { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
 };
+
+function testFirstProviderStepFromEmptyProjection() {
+  const snapshot = (tokenUsage) => parseAcpProjectionRecord({ record: { rows: { tokenUsage } } });
+  const zeroTotals = { uncachedInputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const initial = snapshot({ ver: 2, seq: 0, val: { totals: zeroTotals, last: null } });
+  const baseline = captureAcpProjectionBaseline(initial);
+  assert.deepEqual(baseline, { seq: 0, turn: null, step: null, totals: zeroTotals });
+  assert.equal(evaluateAcpProjectionUsage(initial, { baseline }).reason, "no-provider-step-sample");
+
+  const totals = { uncachedInputTokens: 20_000, outputTokens: 456, cacheReadTokens: 250_000, cacheWriteTokens: 1_000 };
+  const buckets = { uncachedInputTokens: 8_340, outputTokens: 320, cacheReadTokens: 145_664, cacheWriteTokens: 0 };
+  const tokenUsage = { ver: 2, seq: 12, val: { totals, last: { turn: 1, step: 12, buckets } } };
+  const completed = snapshot(tokenUsage);
+  const evaluated = evaluateAcpProjectionUsage(completed, { baseline });
+  assert.equal(evaluated.ok, true, evaluated.reason);
+  assert.equal(evaluated.usage.cachedInputTokens, 145_664);
+  assert.deepEqual(evaluated.turnTotals, {
+    ...totals,
+    totalInputTokens: 271_000,
+    cacheHitRate: 92.3,
+    scope: "whole-turn",
+    basis: "record.rows.tokenUsage.val.totals after minus before dispatch",
+  });
+  assert.deepEqual(evaluateAcpProjectionUsage(snapshot({ ...tokenUsage, seq: 0 }), { baseline }), {
+    ok: false,
+    reason: "stale-watermark",
+  });
+
+  const continuedBaseline = captureAcpProjectionBaseline(completed);
+  assert.deepEqual(evaluateAcpProjectionUsage(snapshot({ ...tokenUsage, seq: 13 }), { baseline: continuedBaseline }), {
+    ok: false,
+    reason: "stale-sample",
+  });
+  const nextTurn = snapshot({ ...tokenUsage, val: { totals, last: { turn: 2, step: 1, buckets } } });
+  assert.deepEqual(evaluateAcpProjectionUsage(nextTurn, { baseline: continuedBaseline }), {
+    ok: false,
+    reason: "stale-watermark",
+  });
+}
 
 // ---- Bug 1a: Turn-1 delayed project-cache flush must be polled, not aborted ----
 async function testTurn1DelayedProjectionFlush() {
@@ -328,6 +368,7 @@ async function testLeakedToolCallsDetector() {
   assert.equal(isLeakedToolCallsOutput(null), false);
 }
 
+await test("Bug1a first provider step advances an empty projection", testFirstProviderStepFromEmptyProjection);
 await test("Bug1a Turn-1 delayed project-cache flush", testTurn1DelayedProjectionFlush);
 await test("Bug1a plugin-less dsh cache fast path", testProjectionPollSkipsWhenCachePluginAbsent);
 await test("Bug1b SMB mapped-drive cwd normalization", testSmbCwdNormalization);

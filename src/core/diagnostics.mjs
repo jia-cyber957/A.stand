@@ -2,72 +2,85 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-const SECRET_KEY_RE =
-  /("?(?:api[_-]?key|client[_-]?token|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret|password|token)"?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,;}\]]+)/gi;
-export function redactText(text) {
-  return String(text ?? "")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "Bearer [REDACTED]")
-    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, "[REDACTED]")
-    .replace(/\bast_[A-Za-z0-9_-]{6,}/g, "[REDACTED]")
-    .replace(SECRET_KEY_RE, '$1"[REDACTED]"');
-}
-function scrub(text, extraSecrets) {
-  let out = redactText(text);
-  for (const secret of extraSecrets) {
-    if (typeof secret !== "string" || secret.length < 6) continue;
-    out = out.split(secret).join("[REDACTED]");
-  }
-  return out;
-}
-function stripApiKeys(value) {
-  if (Array.isArray(value)) return value.map(stripApiKeys);
-  if (!value || typeof value !== "object") return value;
-  const out = {};
-  for (const [key, child] of Object.entries(value)) {
-    if (/^api[_-]?key$/i.test(key)) continue;
-    out[key] = stripApiKeys(child);
-  }
-  return out;
-}
-function safeReadText(filePath) {
+import { compressArchive } from "./diagnostics/compress.mjs";
+import { collectDiagnosticSecrets, normalizeSecrets, scrub, stripSecrets } from "./diagnostics/redact.mjs";
+
+export { redactText, scrub, collectDiagnosticSecrets } from "./diagnostics/redact.mjs";
+export { compressArchive, runArchiveCommand, summarizeArchiveFailure } from "./diagnostics/compress.mjs";
+export { writeZipFromDirectory, collectArchiveEntries, crc32 } from "./diagnostics/zip.mjs";
+
+const MAX_SINGLE_FILE_BYTES = 8 * 1024 * 1024;
+const LOG_HEAD_BYTES = 2 * 1024 * 1024;
+const LOG_TAIL_BYTES = MAX_SINGLE_FILE_BYTES - LOG_HEAD_BYTES;
+
+function safeReadText(filePath, { capLog = false } = {}) {
+  let fd;
   try {
-    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
-    return fs.readFileSync(filePath, "utf8");
+    if (!fs.statSync(filePath).isFile()) return null;
+    if (!capLog) return fs.readFileSync(filePath, "utf8");
+    fd = fs.openSync(filePath, "r");
+    const { size } = fs.fstatSync(fd);
+    const read = (length, offset) => {
+      const buffer = Buffer.allocUnsafe(length);
+      let bytes = 0;
+      while (bytes < length) {
+        const n = fs.readSync(fd, buffer, bytes, length - bytes, offset + bytes);
+        if (!n) break;
+        bytes += n;
+      }
+      return buffer.toString("utf8", 0, bytes);
+    };
+    if (size <= MAX_SINGLE_FILE_BYTES) return read(size, 0);
+    return read(LOG_HEAD_BYTES, 0)
+      + "\n[TRUNCATED: " + (size - MAX_SINGLE_FILE_BYTES) + " bytes omitted from oversized log]\n"
+      + read(LOG_TAIL_BYTES, size - LOG_TAIL_BYTES);
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
-function sanitizeJson(text, secrets) {
+function sanitizeJson(text, secrets, { transform, inline = false } = {}) {
+  let parsed;
   try {
-    return scrub(JSON.stringify(stripApiKeys(JSON.parse(text)), null, 2) + "\n", secrets);
+    parsed = JSON.parse(text);
   } catch {
-    return scrub(text, secrets);
+    return transform ? '{"items":[],"parseError":"Could not sanitize extensions.json"}\n' : scrub(text, secrets);
+  }
+  try {
+    const clean = stripSecrets(transform ? transform(parsed) : parsed, secrets);
+    const serialized = JSON.stringify(clean);
+    if (serialized === text.trim()) return text;
+    return inline ? serialized : JSON.stringify(clean, null, 2) + "\n";
+  } catch {
+    return '{"sanitizationError":"Could not sanitize structured data"}' + (inline ? "" : "\n");
   }
 }
-function sanitizeJsonl(text, secrets) {
-  return text
-    .split(/\r?\n/)
-    .filter((line) => line.trim())
-    .map((line) => {
-      try {
-        return scrub(JSON.stringify(stripApiKeys(JSON.parse(line))), secrets);
-      } catch {
-        return scrub(line, secrets);
-      }
-    })
-    .join("\n")
-    .concat("\n");
+
+const EXTENSION_METADATA = [
+  "id", "kind", "name", "description", "enabled", "roles", "mountMode", "sourcePath", "builtin", "transport",
+  "url", "command", "args", "envKeys", "createdAt", "updatedAt",
+];
+
+function extensionMetadata(data) {
+  const items = (Array.isArray(data) ? data : data?.items) ?? [];
+  return {
+    ...(data?.version !== undefined && { version: data.version }),
+    items: items.map((item) => ({
+      ...Object.fromEntries(EXTENSION_METADATA.filter((key) => Object.hasOwn(item, key)).map((key) => [key, item[key]])),
+      contentLength: item.content?.length || 0,
+    })),
+  };
 }
 function stamp(date) {
   const p = (n) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}_${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
 }
-function uniqueDir(base) {
-  let candidate = base;
-  for (let i = 2; fs.existsSync(candidate); i++) candidate = `${base}-${i}`;
-  return candidate;
+function isFailedJob(snapshot) {
+  return ["failed", "interrupted", "error"].includes(snapshot?.status) || Boolean(snapshot?.error);
 }
-function listJobIds(dataDir) {
+
+function selectJobs(dataDir, maxJobs) {
   const jobsDir = path.join(dataDir, "jobs");
   let names;
   try {
@@ -83,10 +96,23 @@ function listJobIds(dataDir) {
     try {
       mtime = fs.statSync(path.join(jobsDir, name)).mtimeMs;
     } catch {}
-    const prev = byJob.get(match[1]);
-    if (!prev || mtime > prev) byJob.set(match[1], mtime);
+    const job = byJob.get(match[1]) ?? { id: match[1], mtime: 0 };
+    job.mtime = Math.max(mtime, job.mtime);
+    if (name.endsWith(".status.json")) {
+      try {
+        const snap = JSON.parse(fs.readFileSync(path.join(jobsDir, name), "utf8"));
+        job.snapshot = {
+          status: snap.status, error: snap.error, role: snap.role || "?",
+          model: snap.modelDisplayName || snap.modelId || snap.engine || "?",
+          at: Number(snap.finishedAt || snap.updatedAt || snap.startedAt) || 0,
+        };
+      } catch {}
+    }
+    byJob.set(job.id, job);
   }
-  return [...byJob.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  const recent = [...byJob.values()].sort((a, b) => b.mtime - a.mtime);
+  const failed = recent.filter((job) => isFailedJob(job.snapshot)).slice(0, Math.ceil(maxJobs / 2));
+  return [...new Set([...failed, ...recent])].slice(0, maxJobs);
 }
 const DAEMON_EVENTS_FILE = "daemon-events.jsonl";
 const DAEMON_EVENTS_MAX_BYTES = 1_500_000;
@@ -98,9 +124,9 @@ export function appendDaemonEvent(dataDir, event = {}) {
     const root = path.resolve(dataDir);
     fs.mkdirSync(root, { recursive: true });
     const filePath = path.join(root, DAEMON_EVENTS_FILE);
-    const clean = stripApiKeys(event);
+    const clean = stripSecrets(event, []);
     const row = { ts: new Date().toISOString(), ...clean };
-    const line = redactText(JSON.stringify(row)) + "\n";
+    const line = JSON.stringify(row) + "\n";
     fs.appendFileSync(filePath, line, "utf8");
     try {
       if (fs.statSync(filePath).size > DAEMON_EVENTS_MAX_BYTES) {
@@ -112,51 +138,51 @@ export function appendDaemonEvent(dataDir, event = {}) {
   } catch {}
 }
 
-function summarize(dataDir, jobIds, version, daemonInfo, includedJobs) {
+async function copyJsonl(source, target, secrets, onRow) {
+  const input = fs.createReadStream(source, { encoding: "utf8" });
+  let output;
+  const sanitizeLine = (line) => {
+    const clean = sanitizeJson(line, secrets, { inline: true });
+    if (onRow && clean.trim()) {
+      let row;
+      try { row = JSON.parse(clean); } catch {}
+      if (row && typeof row === "object") onRow(row);
+    }
+    return clean;
+  };
+  let pending = "";
+  try {
+    for await (const chunk of input) {
+      output ??= fs.openSync(target, "w");
+      const lines = (pending + chunk).split("\n");
+      pending = lines.pop();
+      if (lines.length) {
+        const clean = lines.map((line) => line.endsWith("\r")
+          ? sanitizeLine(line.slice(0, -1)) + "\r" : sanitizeLine(line));
+        fs.writeFileSync(output, clean.join("\n") + "\n", "utf8");
+      }
+    }
+    output ??= fs.openSync(target, "w");
+    if (pending) fs.writeFileSync(output, sanitizeLine(pending), "utf8");
+  } catch (err) {
+    if (err.code !== "ENOENT" || output !== undefined) throw err;
+  } finally {
+    if (output !== undefined) fs.closeSync(output);
+  }
+}
+
+function summarize(dataDir, jobs, version, daemonInfo, doctorReport, counts, secrets, includedJobs) {
   const readCount = (file, key) => {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(dataDir, file), "utf8"));
       return Array.isArray(parsed) ? parsed.length : Array.isArray(parsed?.[key]) ? parsed[key].length : 0;
     } catch { return 0; }
   };
-  let turns = 0;
-  let reported = 0;
-  const tel = safeReadText(path.join(dataDir, "telemetry.jsonl")) || "";
-  for (const line of tel.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line);
-      turns++;
-      if (row?.cacheReported === true) reported++;
-    } catch {}
-  }
-  const failed = [];
-  for (const jobId of jobIds) {
-    try {
-      const snap = JSON.parse(fs.readFileSync(path.join(dataDir, "jobs", `${jobId}.status.json`), "utf8"));
-      if (snap?.status !== "failed" && !snap?.error) continue;
-      failed.push({ at: Number(snap.finishedAt || snap.updatedAt || snap.startedAt) || 0,
-        line: `${jobId} · ${snap.role || "?"} · ${snap.modelDisplayName || snap.modelId || snap.engine || "?"} · ${snap.error || "failed"}` });
-    } catch {}
-  }
-  failed.sort((a, b) => b.at - a.at);
-  const recentEvents = [];
-  let authFailures = 0;
-  let handshakes = 0;
-  const evText = safeReadText(path.join(dataDir, DAEMON_EVENTS_FILE)) || "";
-  for (const line of evText.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const ev = JSON.parse(line);
-      if (ev?.type === "mcp_auth_failed" || ev?.type === "host_rejected" || ev?.type === "origin_rejected") authFailures++;
-      if (ev?.type === "client_handshake") handshakes++;
-      recentEvents.push(ev);
-    } catch {}
-  }
-  const tailEvents = recentEvents
-    .slice(-10)
-    .reverse()
-    .map((ev) => `- ${ev.ts || "?"} · ${ev.type || "event"} · ${redactText(JSON.stringify({ ...ev, ts: undefined, type: undefined })).slice(0, 260)}`);
+  const failed = jobs.filter((job) => isFailedJob(job.snapshot))
+    .sort((a, b) => b.snapshot.at - a.snapshot.at)
+    .slice(0, 5)
+    .map(({ id, snapshot }) => `- ${scrub(`${id} · ${snapshot.role} · ${snapshot.model} · ${snapshot.error || snapshot.status}`, secrets).slice(0, 400)}`);
+  const { turns, reported, events, handshakes, authFailures, tailEvents } = counts;
 
   const host = daemonInfo?.host || "127.0.0.1";
   const port = daemonInfo?.port ?? "?";
@@ -175,126 +201,67 @@ function summarize(dataDir, jobIds, version, daemonInfo, includedJobs) {
     `- Telemetry turns: ${turns}`,
     `- Cache turns reported: ${reported}`,
     `- Cache turns unreported: ${turns - reported}`,
-    `- Daemon events logged: ${recentEvents.length} (handshakes=${handshakes}, auth/origin rejections=${authFailures})`,
+    `- Daemon events logged: ${events} (handshakes=${handshakes}, auth/origin rejections=${authFailures})`,
     `- Job artifacts included: ${includedJobs}`,
     "",
+    ...(doctorReport && Array.isArray(doctorReport.checks) ? [
+      "## Environment Doctor",
+      `- Overall: ${doctorReport.status} (${doctorReport.generatedAt || "unknown time"})`,
+      ...doctorReport.checks.map(({ id, label, status, summary, remediation }) =>
+        `- [${status}] ${label || id}: ${summary}${remediation ? ` ${remediation}` : ""}`),
+      "",
+    ] : []),
     "## Recent Daemon & Upstream Communication Events",
-    ...(tailEvents.length ? tailEvents : ["- (none)"]),
+    ...(tailEvents.length ? tailEvents.toReversed() : ["- (none)"]),
     "",
     "## Last failed / errored jobs",
-    ...(failed.length ? failed.slice(0, 5).map((row) => `- ${redactText(row.line).slice(0, 400)}`) : ["- (none)"]),
+    ...(failed.length ? failed : ["- (none)"]),
     "",
   ].join("\n");
 }
-function run(command, args, { cwd, timeout = 20_000 } = {}) {
-  return new Promise((resolve) => {
-    let settled = false;
-    let stderr = "";
-    let child;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      resolve(result);
-    };
-    try {
-      child = spawn(command, args, { cwd, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-    } catch (err) {
-      finish({ code: -1, stderr: "", error: err });
-      return;
-    }
-    const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {}
-      finish({ code: -1, stderr, error: new Error(`timeout after ${timeout}ms`) });
-    }, timeout);
-    child.stderr?.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      finish({ code: -1, stderr, error: err });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      finish({ code, stderr });
-    });
+async function stageDiagnostics(root, stageDir, { daemonInfo, doctorReport, version, maxJobs, secrets }) {
+  const counts = { turns: 0, reported: 0, events: 0, authFailures: 0, handshakes: 0, tailEvents: [] };
+  const copy = (file, onRow) => copyJsonl(path.join(root, file), path.join(stageDir, file), secrets, onRow);
+  await copy(DAEMON_EVENTS_FILE, ({ ts, type, ...details }) => {
+    counts.events++;
+    if (["mcp_auth_failed", "host_rejected", "origin_rejected"].includes(type)) counts.authFailures++;
+    if (type === "client_handshake") counts.handshakes++;
+    counts.tailEvents.push(`- ${ts || "?"} · ${type || "event"} · ${JSON.stringify(details).slice(0, 260)}`);
+    if (counts.tailEvents.length > 10) counts.tailEvents.shift();
   });
-}
-async function compressWindows(stageDir, zipPath) {
-  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
-  const args = [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    `Compress-Archive -LiteralPath ${quote(stageDir)} -DestinationPath ${quote(zipPath)} -Force`,
-  ];
-  let result = await run("powershell.exe", args);
-  if (result.error?.code === "ENOENT") result = await run("pwsh", args);
-  if (result.error?.code === "ENOENT") throw new Error("PowerShell is unavailable for zip compression");
-  if (result.code !== 0) throw new Error(`Compress-Archive failed: ${result.stderr.trim().slice(-500)}`);
-}
-async function compressPosix(stageDir, zipPath) {
-  const result = await run("zip", ["-r", zipPath, "."], { cwd: stageDir });
-  if (result.error?.code === "ENOENT") return false;
-  if (result.code !== 0) throw new Error(`zip failed: ${result.stderr.trim().slice(-500)}`);
-  return true;
-}
-export async function exportSanitizedDiagnostics({
-  dataDir,
-  daemonInfo = {},
-  version = "",
-  maxJobs = 15,
-  extraSecrets = [],
-} = {}) {
-  if (!dataDir) throw Object.assign(new Error("dataDir is required"), { status: 400 });
-  const root = path.resolve(dataDir);
-  const secrets = Array.isArray(extraSecrets) ? extraSecrets : [];
-  const name = `Astand_diag_${stamp(new Date())}`;
-  const stageDir = uniqueDir(path.join(os.tmpdir(), name));
-  fs.mkdirSync(stageDir, { recursive: true });
-  const jobIds = listJobIds(root).slice(0, Math.max(0, Math.min(200, Number(maxJobs) || 15)));
-  const jobSet = new Set(jobIds);
+  await copy("telemetry.jsonl", (row) => {
+    counts.turns++;
+    if (row.cacheReported === true) counts.reported++;
+  });
+  await copy("job-perf.jsonl");
+
+  const jobs = selectJobs(root, Math.max(0, Math.min(200, Math.trunc(Number(maxJobs) || 15))));
   let includedJobs = 0;
-  const safeJsonFiles = [
-    ["settings.json", "settings.json"],
-    ["clients.json", "clients.json"],
-    ["extensions.json", "extensions.json"],
-    ["sessions.json", "sessions.json"],
-    ["receipts.json", "receipts.json"],
-    ["ui-trace.json", "ui-trace.json"],
-  ];
-  for (const [source, target] of safeJsonFiles) {
-    const text = safeReadText(path.join(root, source));
-    if (text != null) fs.writeFileSync(path.join(stageDir, target), sanitizeJson(text, secrets), "utf8");
-  }
-  for (const source of ["telemetry.jsonl", "job-perf.jsonl", DAEMON_EVENTS_FILE]) {
-    const text = safeReadText(path.join(root, source));
-    if (text != null) fs.writeFileSync(path.join(stageDir, source), sanitizeJsonl(text, secrets), "utf8");
+  for (const file of ["settings.json", "clients.json", "extensions.json", "sessions.json", "receipts.json", "ui-trace.json"]) {
+    const text = safeReadText(path.join(root, file));
+    if (text == null) continue;
+    const transform = file === "extensions.json" ? extensionMetadata : undefined;
+    fs.writeFileSync(path.join(stageDir, file), sanitizeJson(text, secrets, { transform }), "utf8");
   }
 
   const jobsDir = path.join(root, "jobs");
-  for (const jobId of jobIds) {
+  for (const { id: jobId } of jobs) {
     let jobIncluded = false;
     for (const suffix of [".status.json", ".log", ".checkpoint.json"]) {
       const file = `${jobId}${suffix}`;
-      const text = safeReadText(path.join(jobsDir, file));
+      const isLog = suffix === ".log";
+      const text = safeReadText(path.join(jobsDir, file), { capLog: isLog });
       if (text == null) continue;
       fs.mkdirSync(path.join(stageDir, "jobs"), { recursive: true });
-      fs.writeFileSync(path.join(stageDir, "jobs", file), scrub(text, secrets), "utf8");
-      jobIncluded = true;
-    }
-    const output = safeReadText(path.join(root, "outputs", `${jobId}.txt`));
-    if (output != null && jobSet.has(jobId)) {
-      fs.mkdirSync(path.join(stageDir, "outputs"), { recursive: true });
-      fs.writeFileSync(path.join(stageDir, "outputs", `${jobId}.txt`), scrub(output, secrets), "utf8");
+      const clean = isLog ? scrub(text, secrets) : sanitizeJson(text, secrets);
+      fs.writeFileSync(path.join(stageDir, "jobs", file), clean, "utf8");
       jobIncluded = true;
     }
     if (jobIncluded) includedJobs++;
   }
   fs.writeFileSync(
     path.join(stageDir, "00-DIAGNOSTIC-SUMMARY.md"),
-    scrub(summarize(root, jobIds, version, daemonInfo, includedJobs), secrets),
+    scrub(summarize(stageDir, jobs, version, daemonInfo, doctorReport, counts, secrets, includedJobs), secrets),
     "utf8"
   );
   fs.writeFileSync(
@@ -305,6 +272,7 @@ export async function exportSanitizedDiagnostics({
       "This bundle deliberately EXCLUDES secrets.json and every raw API key, client token,",
       "Bearer credential, sk-* key and ast_* token. All copied text was scrubbed through",
       "A.stand redactText plus the live daemon secret list.",
+      "Conversation outputs (outputs/*.txt) and skill/template bodies in extensions.json are excluded.",
       "",
       "本诊断包故意排除了 secrets.json 及所有原始 API Key、客户端令牌、Bearer 凭据、",
       "sk-* 与 ast_* 密钥；所有文本均经过脱敏处理，可安全用于问题排查与共享。",
@@ -312,22 +280,55 @@ export async function exportSanitizedDiagnostics({
     ].join("\n"),
     "utf8"
   );
+  return includedJobs;
+}
+
+function uniqueZipPath(outDir, baseName) {
+  let candidate = path.join(outDir, `${baseName}.zip`);
+  for (let i = 2; fs.existsSync(candidate); i++) {
+    candidate = path.join(outDir, `${baseName}-${i}.zip`);
+  }
+  return candidate;
+}
+
+export async function exportSanitizedDiagnostics({
+  dataDir,
+  daemonInfo = {},
+  doctorReport,
+  version = "",
+  maxJobs = 15,
+  extraSecrets = [],
+} = {}) {
+  if (!dataDir) throw Object.assign(new Error("dataDir is required"), { status: 400 });
+  const root = path.resolve(dataDir);
+  const secrets = normalizeSecrets(Array.isArray(extraSecrets) ? extraSecrets : []);
+  const baseName = `Astand_diag_${stamp(new Date())}`;
   const outDir = path.join(root, "diagnostics");
   fs.mkdirSync(outDir, { recursive: true });
-  const zipPath = path.join(outDir, `${name}.zip`);
-  let zipOk = true;
-  if (process.platform === "win32") await compressWindows(stageDir, zipPath);
-  else zipOk = await compressPosix(stageDir, zipPath);
-
-  if (!zipOk) {
-    return { ok: true, zipPath: null, fileName: path.basename(stageDir), sizeBytes: null, includedJobs, dirPath: stageDir };
-  }
-  let sizeBytes = 0;
+  const zipPath = uniqueZipPath(outDir, baseName);
+  const zipBase = path.basename(zipPath, ".zip");
+  const tmpParent = fs.mkdtempSync(path.join(os.tmpdir(), "astand-diag-"));
+  const stageDir = path.join(tmpParent, zipBase);
+  fs.mkdirSync(stageDir, { recursive: true });
+  let keepStage = false;
   try {
-    sizeBytes = fs.statSync(zipPath).size;
-  } catch {}
-  fs.rmSync(stageDir, { recursive: true, force: true });
-  return { ok: true, zipPath, fileName: path.basename(zipPath), sizeBytes, includedJobs, dirPath: stageDir };
+    const includedJobs = await stageDiagnostics(root, stageDir, { daemonInfo, doctorReport, version, maxJobs, secrets });
+    try {
+      await compressArchive({ stageDir, zipPath, prefix: zipBase });
+    } catch (err) {
+      // POSIX hosts without any archiver keep the previous behaviour: hand out the staged
+      // directory instead of failing the export.
+      if (err?.archiveUnavailable && process.platform !== "win32") {
+        keepStage = true;
+        return { ok: true, zipPath: null, fileName: zipBase, sizeBytes: null, includedJobs, dirPath: stageDir };
+      }
+      throw err;
+    }
+    const sizeBytes = fs.statSync(zipPath).size;
+    return { ok: true, zipPath, fileName: path.basename(zipPath), sizeBytes, includedJobs, dirPath: stageDir };
+  } finally {
+    if (!keepStage) fs.rmSync(tmpParent, { recursive: true, force: true });
+  }
 }
 export function openInExplorer(targetPath, { dataDir, selectFile = false } = {}) {
   const root = path.resolve(String(dataDir || ""));

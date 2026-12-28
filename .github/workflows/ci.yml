@@ -40,5 +40,37 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Unit regression suites
+        run: |
+          set -euo pipefail
+          for suite in \
+            test-activity-groups \
+            test-channel-toggle \
+            test-cli-platform \
+            test-dsh-login \
+            test-frontend-review-p2 \
+            test-long-run-gatekeeper \
+            test-model-cooldown \
+            test-orca-doctor-diagnostics \
+            test-orca-engines-worktree \
+            test-orca-orchestrator \
+            test-orca-skills-extensions \
+            test-pointer-sort \
+            test-stop-status \
+            test-universal-cli \
+            test-update-check \
+            test-v2-fixes \
+            test-wave2a-strategy-cache \
+            test-wave3a-acp-lifecycle \
+            test-wave3b-cooldown-steer
+          do
+            echo "::group::node scripts/${suite}.mjs"
+            timeout --kill-after=30s 600s node "scripts/${suite}.mjs"
+            echo "::endgroup::"
+          done
+
+      - name: v2 daemon E2E
+        run: timeout --kill-after=30s 600s npm run test:v2
+
       - name: End-to-end tests
-        run: npm run test:e2e
+        run: timeout --kill-after=30s 900s npm run test:e2e

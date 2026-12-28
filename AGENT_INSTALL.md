@@ -15,11 +15,11 @@
 - **MCP endpoint:** `http://127.0.0.1:3426/mcp` (Streamable HTTP, per-upstream bearer token).
 - **stdio fallback:** `dist/stdio-bridge.mjs` (a client-side proxy; it never stops the daemon).
 - **MCP tools (exactly 4):** `agent_relay_ask`, `agent_relay_poll`, `agent_relay_review`, `agent_relay_session`.
-- **Roles:** `oracle` (read-only advisor/reviewer, parallel-capable) and `hephaestus` (workspace-write engineer, write-mutex by default).
+- **Roles:** `oracle` (workspace-write advisor/reviewer, write-mutex by default) and `hephaestus` (workspace-write engineer, write-mutex by default).
 - **Supported CLIs:** Codex CLI, DeepSeek Harness (`dsh`), OpenCode, Doubao CLI, MiniMax Code, Qoder, Qoder Global, CodeBuddy CLI, JetBrains Junie, AWS Kiro CLI, Huawei Cloud CodeArts, Kimi Code, Qwen Code, Gemini CLI, Claude Code, Antigravity CLI, Cursor CLI, plus custom ACP/headless CLIs and OpenAI-compatible API channels.
 - **Runtime:** Node.js `>= 20`; Node.js `>= 24.9.0` when using DeepSeek Harness (`dsh`).
 - **License:** Apache License 2.0.
-- **Security invariants:** loopback-only bind; secrets in private `secrets.json` (`0600`); no external CLI config mutation; Oracle read-only; Hephaestus workspace-write by default; master hard switch default OFF.
+- **Security invariants:** loopback-only bind; secrets in private `secrets.json` (`0600`); no external CLI config mutation; Oracle and Hephaestus workspace-write by default; master hard switch default OFF.
 
 ---
 
@@ -88,7 +88,7 @@ npm run build
 node dist/daemon.mjs
 ```
 
-- `npm run build` produces `dist/daemon.mjs`, `dist/stdio-bridge.mjs`, `dist/wait-job.mjs`, `dist/desktop.html`, and the legacy `dist/server.mjs`.
+- `npm run build` produces `dist/daemon.mjs`, `dist/stdio-bridge.mjs`, `dist/wait-job.mjs`, and `dist/desktop.html`.
 - The daemon serves the console at `http://127.0.0.1:3426`.
 - In pure daemon mode, the browser URL needs the UI token: `http://127.0.0.1:3426/?uiToken=<UI_TOKEN>`, where `<UI_TOKEN>` is read from `~/.astand/daemon.json`.
 - Run the daemon in the background or in a separate terminal. Do **not** leave a foreground dev server attached to the agent session.
@@ -101,16 +101,6 @@ npm run package:desktop
 ```
 
 `a-stand.exe` is a Tauri 2 tray application. Closing the window hides it; quitting from the tray menu stops the daemon. It opens the console automatically.
-
-### Mode C — Legacy Antigravity plugin (optional)
-
-Only if the user explicitly wants the old plugin path:
-
-```bash
-npm run install:antigravity
-```
-
-v2 does not require this. Any MCP host can connect directly to the local daemon.
 
 ### After launch
 
@@ -269,7 +259,7 @@ In a CLI's details, enable only the models the user wants. An empty whitelist me
 
 When the user asks which models to use, offer these clear presets:
 
-| Preset | Oracle (`白泽`, read-only) | Hephaestus (`祝融`, workspace-write) | Why |
+| Preset | Oracle (`白泽`, workspace-write) | Hephaestus (`祝融`, workspace-write) | Why |
 |---|---|---|---|
 | **Maximum quota saver** | Long-context `dsh` / API model | Same `dsh` / API model, Codex as fallback ② | 95%–99.8% cache makes tool loops cheap; Lead burns near-zero tokens |
 | **Balanced quality & cost** (recommended) | Fast/cheap `dsh`, OpenCode, or Qoder slot | Codex (`medium`/`high`) with `dsh` fallback | Parallel research plus top-tier coding precision and automatic failover |
@@ -301,7 +291,7 @@ Run these checks before declaring success. Use bounded timeouts for long command
 - [ ] `curl -s http://127.0.0.1:3426/api/health` returns `{"ok":true,...}`.
 - [ ] The upstream client shows as connected in **Upstream Clients** (green / `已连接`).
 - [ ] `agent_relay_session(action="status")` returns `enabled` and `limits`.
-- [ ] A read-only Oracle smoke test succeeds:
+- [ ] A no-edits smoke task succeeds in a disposable workspace (Oracle is not a read-only sandbox):
 
   ```text
   agent_relay_ask(

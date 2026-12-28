@@ -1,126 +1,74 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { maskSecret } from "./store.mjs";
+import { atomicWriteJson, cleanText, timingSafeEqualString } from "./clients-util.mjs";
+import { readConfigJson } from "./store/fs-utils.mjs";
+import { GENERIC_PRESET, matchClientPreset, newClientId, newClientToken, presetByKey } from "./clients-presets.mjs";
+import { buildClientSetupBundle } from "./clients-setup.mjs";
+import { normalizeWakeMode } from "./orchestrator/wake-mode.mjs";
+
+export { CLIENT_PRESETS, matchClientPreset, newClientId, newClientToken, presetByKey } from "./clients-presets.mjs";
+
+const CLIENT_NAME_MAX = 80;
+const CLIENT_ICON_MAX = 32;
+const CLIENT_ICON_PATH_MAX = 512;
+const CLIENT_ICON_MAX_BYTES = 512 * 1024;
+/** O_NOFOLLOW closes the symlink swap window on POSIX; Windows reports it as undefined. */
+const CLIENT_ICON_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const CLIENT_ICON_OPEN_FLAGS = fs.constants.O_RDONLY | CLIENT_ICON_NOFOLLOW;
+const CLIENT_ICON_EXT = /\.(?:png|jpe?g|webp|ico)$/i;
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
+const CLIENT_ICON_CONTENT_TYPES = new Map([
+  [".png", "image/png"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".webp", "image/webp"],
+  [".ico", "image/x-icon"],
+]);
+
+/** Content-Type for a whitelisted icon extension, or "" when the file is not an accepted raster image. */
+export function clientIconContentType(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  return CLIENT_ICON_CONTENT_TYPES.get(ext) || "";
+}
+
+/** Upstream-reported brand name: printable, trimmed and bounded. */
+export function cleanClientBrandName(value) {
+  if (typeof value !== "string") return "";
+  const compact = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!compact || compact.length > CLIENT_NAME_MAX) return "";
+  return compact;
+}
+
+/** Upstream-reported icon: a preset key, emoji or short glyph — never a URL, HTML or path. */
+export function cleanClientBrandIcon(value) {
+  if (typeof value !== "string") return "";
+  const icon = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!icon || icon.length > CLIENT_ICON_MAX) return "";
+  if (/[<>&"'`\\/:;=]/.test(icon) || /^(?:https?|data|javascript):/i.test(icon)) return "";
+  return icon;
+}
 
 /**
- * Built-in upstream MCP client presets.
- * `patterns` are matched case-insensitively as substrings of the MCP `clientInfo.name`
- * reported during the `initialize` handshake, so an upstream AI can be identified on Turn 1.
+ * Validate a reported local icon path without reading its bytes. Only an existing,
+ * non-symlink regular raster image inside the local filesystem is persisted; the
+ * contents are never opened, copied or sent through the API.
  */
-export const CLIENT_PRESETS = [
-  {
-    key: "antigravity",
-    label: "Antigravity",
-    color: "#4f46e5",
-    patterns: ["antigravity", "agy", "google-antigravity"],
-    antiRecursionEngines: ["antigravity"],
-  },
-  {
-    key: "codex",
-    label: "Codex CLI",
-    color: "#10a37f",
-    patterns: ["codex", "openai-codex"],
-    antiRecursionEngines: ["codex"],
-  },
-  {
-    key: "claude-code",
-    label: "Claude Code",
-    color: "#d97757",
-    patterns: ["claude", "claude-code", "anthropic"],
-    antiRecursionEngines: ["claude-code"],
-  },
-  {
-    key: "cursor",
-    label: "Cursor",
-    color: "#111827",
-    patterns: ["cursor"],
-    antiRecursionEngines: [],
-  },
-  {
-    key: "workbuddy",
-    label: "WorkBuddy",
-    color: "#0ea5e9",
-    patterns: ["workbuddy", "codebuddy", "tencent"],
-    antiRecursionEngines: [],
-  },
-  {
-    key: "windsurf",
-    label: "Windsurf",
-    color: "#06b6d4",
-    patterns: ["windsurf", "codeium"],
-    antiRecursionEngines: [],
-  },
-  {
-    key: "vscode",
-    label: "VS Code / Cline",
-    color: "#007acc",
-    patterns: ["vscode", "visual studio code", "cline", "roo"],
-    antiRecursionEngines: [],
-  },
-  {
-    key: "generic",
-    label: "MCP Client",
-    color: "#64748b",
-    patterns: [],
-    antiRecursionEngines: [],
-  },
-];
-
-const GENERIC_PRESET = CLIENT_PRESETS[CLIENT_PRESETS.length - 1];
-const TOKEN_PREFIX = "ast_";
-
-export function newClientToken() {
-  return `${TOKEN_PREFIX}${crypto.randomBytes(16).toString("hex")}`;
-}
-
-export function newClientId() {
-  return `cli_${crypto.randomBytes(6).toString("hex")}`;
-}
-
-export function matchClientPreset(name) {
-  const needle = String(name || "").trim().toLowerCase();
-  if (!needle) return null;
-  for (const preset of CLIENT_PRESETS) {
-    if (preset.key === "generic") continue;
-    if (preset.patterns.some((pattern) => needle.includes(pattern))) return preset;
-  }
-  return null;
-}
-
-export function presetByKey(key) {
-  return CLIENT_PRESETS.find((preset) => preset.key === key) || null;
-}
-
-function atomicWriteJson(filePath, data, mode) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", {
-    encoding: "utf8",
-    ...(mode ? { mode } : {}),
-  });
-  fs.renameSync(tmp, filePath);
-}
-
-function safeReadJson(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return fallback;
-  }
-}
-
-// Constant-time string comparison via fixed-length digests (length-independent).
-function timingSafeEqualString(a, b) {
-  const ha = crypto.createHash("sha256").update(String(a ?? "")).digest();
-  const hb = crypto.createHash("sha256").update(String(b ?? "")).digest();
-  return crypto.timingSafeEqual(ha, hb);
-}
-
-function cleanText(value, max) {
+export function cleanClientIconPath(value, { lstat = (target) => fs.lstatSync(target) } = {}) {
   if (typeof value !== "string") return "";
-  return value.replace(/\s+/g, " ").trim().slice(0, max);
+  const text = value.trim();
+  if (!text || text.length > CLIENT_ICON_PATH_MAX || /[\u0000-\u001f\u007f]/.test(text)) return "";
+  // Absolute local paths only: UNC shares (`\\server` / `//server`) are rejected alongside `..`.
+  if (!path.isAbsolute(text) || /^[/\\]{2}/.test(text) || text.split(/[\\/]/).includes("..")) return "";
+  if (!CLIENT_ICON_EXT.test(text)) return "";
+  const resolved = path.resolve(text);
+  try {
+    const stat = lstat(resolved);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > CLIENT_ICON_MAX_BYTES) return "";
+  } catch {
+    return "";
+  }
+  return resolved;
 }
 
 export class ClientRegistry {
@@ -138,15 +86,22 @@ export class ClientRegistry {
   }
 
   #loadClients() {
-    const raw = safeReadJson(this.clientsPath, { clients: [] });
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.clients) ? raw.clients : [];
     const tokens = this.store.secrets.clientTokens;
+    const rows = (value) => Array.isArray(value) ? value : value?.clients;
+    const raw = readConfigJson(this.clientsPath, {
+      validate: (value) => {
+        const list = rows(value);
+        return Array.isArray(list) && list.every((item) =>
+          typeof item?.id === "string" && CLIENT_ID_RE.test(item.id.trim()));
+      },
+      required: Object.keys(tokens).length > 0,
+    });
+    const list = rows(raw) ?? [];
     const out = [];
     const seen = new Set();
     for (const item of list) {
-      if (!item || typeof item !== "object") continue;
-      const id = typeof item.id === "string" ? item.id.trim() : "";
-      if (!id || seen.has(id) || !/^[A-Za-z0-9_-]{3,64}$/.test(id)) continue;
+      const id = item.id.trim();
+      if (seen.has(id)) continue;
       seen.add(id);
       const preset = presetByKey(item.iconKey);
       out.push({
@@ -156,13 +111,19 @@ export class ClientRegistry {
         iconKey: preset ? preset.key : "generic",
         customIconKey: cleanText(item.customIconKey, 40),
         enabled: item.enabled !== false,
+        leadTier: item.leadTier === "normal" ? "normal" : "strong",
         status: ["waiting", "connected", "paused"].includes(item.status) ? item.status : "waiting",
         transport: item.transport === "http" || item.transport === "stdio-bridge" ? item.transport : null,
         detectedClientName: cleanText(item.detectedClientName, 120),
         detectedClientVersion: cleanText(item.detectedClientVersion, 80),
+        clientName: cleanClientBrandName(item.clientName),
+        clientIcon: cleanClientBrandIcon(item.clientIcon),
+        clientIconPath: cleanClientIconPath(item.clientIconPath),
         antiRecursionEngines: Array.isArray(item.antiRecursionEngines)
           ? item.antiRecursionEngines.map((x) => String(x)).filter(Boolean)
           : [],
+        // Pool A #49: optional per-slot explicit wake-mode override ("" = auto by host).
+        wakeMode: normalizeWakeMode(item.wakeMode),
         note: cleanText(item.note, 400),
         createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
         firstSeenAt: typeof item.firstSeenAt === "string" ? item.firstSeenAt : "",
@@ -225,11 +186,19 @@ export class ClientRegistry {
       iconKey: client.iconKey,
       customIconKey: client.customIconKey,
       enabled: client.enabled,
+      leadTier: client.leadTier === "normal" ? "normal" : "strong",
       status: client.status,
       transport: client.transport,
       detectedClientName: client.detectedClientName,
       detectedClientVersion: client.detectedClientVersion,
+      clientName: client.clientName,
+      clientIcon: client.clientIcon,
+      // The registered absolute icon path stays on the host: /api/state only tells the console
+      // whether an icon exists, and the bytes are served by GET /api/clients/:id/icon.
+      hasClientIcon: Boolean(client.clientIconPath),
       antiRecursionEngines: [...client.antiRecursionEngines],
+      // Only surfacing a non-empty override keeps the legacy public payload byte-identical.
+      ...(client.wakeMode ? { wakeMode: client.wakeMode } : {}),
       maskedToken: maskSecret(this.#token(client.id)),
       createdAt: client.createdAt,
       firstSeenAt: client.firstSeenAt,
@@ -250,7 +219,93 @@ export class ClientRegistry {
     return this.#public(this.#record(clientId));
   }
 
-  create({ label, iconKey, note, reusePending = false } = {}) {
+  /**
+   * Plaintext token for an existing slot, for the controlled upstream-host writer that must
+   * write a real MCP entry. Returns "" for an unknown slot; nothing else in the codebase reads it.
+   */
+  getSetupToken(clientId) {
+    const client = this.#record(clientId);
+    return client ? this.#token(client.id) : "";
+  }
+
+  /**
+   * Read the icon a client registered during its handshake. The caller only ever passes a
+   * client id: the absolute path is replayed from the host's own registry, so no request can
+   * ask for an arbitrary file. The registered path is re-run through cleanClientIconPath (the
+   * same validator the handshake used) on every read, so non-raster extensions, UNC paths and
+   * files that grew past the cap are rejected. The descriptor is opened with O_NOFOLLOW (POSIX)
+   * and re-verified with fstat — regular file, same size as the validated path — so bytes cannot
+   * be redirected to a symlink swapped in after validation. Windows has no O_NOFOLLOW, so there
+   * the post-open lstat/fstat dev+ino identity check closes the same window.
+   */
+  readClientIcon(clientId, { lstat = (target) => fs.lstatSync(target) } = {}) {
+    const client = this.#record(clientId);
+    if (!client) return { ok: false, status: 404, error: "Client not found" };
+    const registered = client.clientIconPath;
+    if (!registered) return { ok: false, status: 404, error: "Client has no registered icon" };
+    const verified = cleanClientIconPath(registered, { lstat });
+    if (!verified || verified !== registered) {
+      return { ok: false, status: 404, error: "Client icon is unavailable" };
+    }
+    const contentType = clientIconContentType(verified);
+    if (!contentType) return { ok: false, status: 404, error: "Client icon is unavailable" };
+    let stat;
+    try {
+      stat = lstat(verified);
+    } catch {
+      return { ok: false, status: 404, error: "Client icon is unavailable" };
+    }
+    if (!stat || stat.isSymbolicLink?.() || !stat.isFile?.()) {
+      return { ok: false, status: 404, error: "Client icon is unavailable" };
+    }
+    if (!(stat.size > 0)) return { ok: false, status: 404, error: "Client icon is unavailable" };
+    if (stat.size > CLIENT_ICON_MAX_BYTES) return { ok: false, status: 413, error: "Client icon is too large" };
+    let fd = -1;
+    try {
+      fd = fs.openSync(verified, CLIENT_ICON_OPEN_FLAGS);
+      const opened = fs.fstatSync(fd);
+      if (!opened.isFile() || opened.size <= 0) {
+        return { ok: false, status: 404, error: "Client icon is unavailable" };
+      }
+      if (opened.size > CLIENT_ICON_MAX_BYTES) {
+        return { ok: false, status: 413, error: "Client icon is too large" };
+      }
+      // The descriptor must be the very file that was validated: a replaced file is refused.
+      const identityKnown = Number.isFinite(stat.dev) && Number.isFinite(stat.ino);
+      if (opened.size !== stat.size ||
+          (identityKnown && (opened.dev !== stat.dev || opened.ino !== stat.ino))) {
+        return { ok: false, status: 404, error: "Client icon is unavailable" };
+      }
+      if (!CLIENT_ICON_NOFOLLOW) {
+        // Windows cannot open with O_NOFOLLOW: re-lstat the path and require the descriptor and
+        // the current path entry to denote the same non-symlink regular file (dev + ino).
+        const current = lstat(verified);
+        if (!current || current.isSymbolicLink?.() || !current.isFile?.() ||
+            current.dev !== opened.dev || current.ino !== opened.ino) {
+          return { ok: false, status: 404, error: "Client icon is unavailable" };
+        }
+      }
+      const data = fs.readFileSync(fd);
+      if (!data.length) return { ok: false, status: 404, error: "Client icon is unavailable" };
+      if (data.length > CLIENT_ICON_MAX_BYTES) {
+        return { ok: false, status: 413, error: "Client icon is too large" };
+      }
+      return { ok: true, data, contentType };
+    } catch {
+      return { ok: false, status: 404, error: "Client icon is unavailable" };
+    } finally {
+      if (fd >= 0) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  }
+
+  create({ label, iconKey, note, reusePending = false, wakeMode } = {}) {
+    if (wakeMode !== undefined && String(wakeMode).trim() && !normalizeWakeMode(wakeMode)) {
+      throw Object.assign(new Error("wakeMode must be \"terminal_doorbell\" or \"mcp_long_poll\"."), { status: 400 });
+    }
     if (reusePending && !cleanText(label, 80) && !presetByKey(iconKey)) {
       const existing = this.clients.find(
         (c) => c.status === "waiting" && !c.firstSeenAt && !c.customName && c.totalCalls === 0 && c.enabled !== false
@@ -268,11 +323,16 @@ export class ClientRegistry {
       iconKey: preset ? preset.key : "generic",
       customIconKey: "",
       enabled: true,
+      leadTier: "strong",
       status: "waiting",
       transport: null,
       detectedClientName: "",
       detectedClientVersion: "",
+      clientName: "",
+      clientIcon: "",
+      clientIconPath: "",
       antiRecursionEngines: [...(preset?.antiRecursionEngines || [])],
+      wakeMode: normalizeWakeMode(wakeMode),
       note: cleanText(note, 400),
       createdAt: now,
       firstSeenAt: "",
@@ -306,7 +366,7 @@ export class ClientRegistry {
     return { ok: true, client: this.#public(client) };
   }
 
-  recordHandshake(clientId, { name, version, transport } = {}) {
+  recordHandshake(clientId, { name, version, transport, clientName, clientIcon, clientIconPath, wakeMode } = {}) {
     const client = this.#record(clientId);
     if (!client) return null;
     const now = new Date().toISOString();
@@ -317,6 +377,27 @@ export class ClientRegistry {
       client.label = preset.label;
       client.antiRecursionEngines = [...preset.antiRecursionEngines];
     }
+    // Brand metadata is reported once by the client itself; sanitize it before it can reach
+    // clients.json or the state API, and never read the reported path's contents.
+    const brandName = cleanClientBrandName(clientName);
+    const brandIcon = cleanClientBrandIcon(clientIcon);
+    const brandIconPath = cleanClientIconPath(clientIconPath);
+    if (brandName) {
+      client.clientName = brandName;
+      // A manually renamed slot always wins. Without a preset, the upstream's own name becomes
+      // the visible label so no manual configuration is needed.
+      if (!client.customName && !preset) client.label = brandName;
+    }
+    if (brandIcon) {
+      client.clientIcon = brandIcon;
+      const iconPreset = presetByKey(brandIcon);
+      if (iconPreset) client.iconKey = iconPreset.key;
+    }
+    if (brandIconPath) client.clientIconPath = brandIconPath;
+    // Pool A #49: a host may declare its wake capability once at handshake; only the two
+    // sanctioned modes are stored, anything else leaves the auto judgement untouched.
+    const declaredWakeMode = normalizeWakeMode(wakeMode);
+    if (declaredWakeMode) client.wakeMode = declaredWakeMode;
     // Never clobber a richer earlier handshake (e.g. the initialize-body fallback) with empty info:
     // some clients send `initialized` without the SDK retaining getClientVersion().
     if (detectedName) client.detectedClientName = detectedName;
@@ -342,9 +423,18 @@ export class ClientRegistry {
     return this.#public(client);
   }
 
-  update(clientId, { customName, customIconKey, enabled, regenerateToken } = {}) {
+  update(clientId, { customName, customIconKey, enabled, leadTier, wakeMode, regenerateToken } = {}) {
     const client = this.#record(clientId);
     if (!client) return null;
+    if (leadTier !== undefined && leadTier !== "strong" && leadTier !== "normal") {
+      throw Object.assign(new Error("leadTier must be \"strong\" or \"normal\"."), { status: 400 });
+    }
+    const normalizedWakeMode = wakeMode === undefined ? undefined : normalizeWakeMode(wakeMode);
+    if (wakeMode !== undefined && String(wakeMode).trim() && !normalizedWakeMode) {
+      throw Object.assign(new Error("wakeMode must be \"terminal_doorbell\" or \"mcp_long_poll\"."), { status: 400 });
+    }
+    if (leadTier !== undefined) client.leadTier = leadTier;
+    if (normalizedWakeMode !== undefined) client.wakeMode = normalizedWakeMode;
     if (customName !== undefined) client.customName = cleanText(customName, 80);
     if (customIconKey !== undefined) client.customIconKey = cleanText(customIconKey, 40);
     if (typeof enabled === "boolean") {
@@ -375,146 +465,9 @@ export class ClientRegistry {
     return true;
   }
 
-  buildSetupBundle(clientId, { httpUrl, bridgeScript, rulesFile, skillsFile } = {}) {
+  buildSetupBundle(clientId, options = {}) {
     const client = this.#record(clientId);
     if (!client) return null;
-    const token = this.#token(clientId);
-    const url = cleanText(httpUrl, 400) || "http://127.0.0.1:3426/mcp";
-    const bridge = bridgeScript || path.join(process.cwd(), "dist", "stdio-bridge.mjs");
-    const rules = rulesFile || path.join(process.cwd(), "plugin", "rules", "AGENTS.md");
-    const skills = skillsFile || path.join(process.cwd(), "plugin", "skills", "agent-relay", "SKILL.md");
-    const customSlot = client.customName;
-    const stdioCommand = `node "${bridge}" --url "${url}" --token "${token}"`;
-
-    const httpConfig = {
-      mcpServers: {
-        "a-stand": {
-          type: "streamableHttp",
-          url,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "X-Astand-Token": token,
-          },
-        },
-      },
-    };
-    const stdioConfig = {
-      mcpServers: {
-        "a-stand": {
-          command: "node",
-          args: [bridge, "--url", url, "--token", token],
-        },
-      },
-    };
-    const httpConfigJson = JSON.stringify(httpConfig, null, 2);
-    const stdioBridgeConfigJson = JSON.stringify(stdioConfig, null, 2);
-
-    const promptZh = [
-      `请把 A.stand 常驻代理接入当前 MCP 客户端${customSlot ? `（客户端槽位：${customSlot}）` : ""}。按下面 4 步操作，不要跳过。`,
-      "",
-      "【1. 添加 MCP 服务器（Streamable HTTP）】",
-      "服务器名称：a-stand",
-      `URL：${url}`,
-      "请求头：",
-      `  Authorization: Bearer ${token}`,
-      `  X-Astand-Token: ${token}`,
-      "",
-      "可直接粘贴的 MCP 配置：",
-      httpConfigJson,
-      "",
-      "【2. 如果客户端不支持本地 HTTP MCP，或在 localhost 上弹出 OAuth 授权】",
-      "改用随附的 stdio 桥接命令（保持 A.stand 后台守护进程运行，不要停止它）：",
-      stdioCommand,
-      "",
-      "对应的 stdio 配置：",
-      stdioBridgeConfigJson,
-      "",
-      "【3. 同步委托规则与配套 Skill（跨会话长期生效）】",
-      `- 常驻规则：读取 ${rules}，并将其内容写入当前客户端的全局/常驻规则文件（建议用 <!-- a-stand:start --> 与 <!-- a-stand:end --> 包裹，方便后续一键剥离）；若不可读取，按以下 4 条执行：`,
-      "  1) oracle：严格只读的顾问/审查者，负责方案评审、代码审查与调研，绝不修改任何文件。",
-      "  2) hephaestus：工作区可写的工程师，负责多文件实现、重构与调试，并在交卷前跑测试。",
-      "  3) 委托时写清目标、约束与文件路径；同一任务续写才复用 sessionId。",
-      "  4) 新任务一律省略 sessionId，让子代理获得干净的上下文与缓存。",
-      `- 配套 Skill：如果当前客户端支持本地 Skill 目录（如 Antigravity / Claude Code / Codex / Cursor 等），请把 ${skills} 复制安装为名为 a-stand 的 Skill（例如 skills/a-stand/SKILL.md），以完整支持异步门铃、并行 Worktree 与智能选型。`,
-      "",
-      "【4. 握手校验】",
-      "写入 MCP 配置后，大多数宿主需要用户手动刷新 MCP 或再发送一条消息，才会加载新工具。",
-      '如果此时还看不到 a-stand 的工具，请明确提示用户刷新 MCP 或再发一条消息；工具加载后再调用一次 agent_relay_session(action="status") 完成握手并自动回填客户端代号。',
-      "返回 enabled/limits 即表示接入成功。",
-    ].join("\n");
-
-    const promptEn = [
-      `Connect this MCP client to the A.stand resident daemon${customSlot ? ` (client slot: ${customSlot})` : ""}. Follow these 4 steps exactly.`,
-      "",
-      "[1. Add the MCP server (Streamable HTTP)]",
-      "Server name: a-stand",
-      `URL: ${url}`,
-      "Headers:",
-      `  Authorization: Bearer ${token}`,
-      `  X-Astand-Token: ${token}`,
-      "",
-      "Ready-to-paste MCP config:",
-      httpConfigJson,
-      "",
-      "[2. If this client cannot use a local HTTP MCP server, or prompts for OAuth on localhost]",
-      "Use the bundled stdio bridge command instead (keep the A.stand background daemon running; never stop it):",
-      stdioCommand,
-      "",
-      "Equivalent stdio config:",
-      stdioBridgeConfigJson,
-      "",
-      "[3. Install delegation rules & bundled Skill (persists across chats)]",
-      `- Persistent rules: read ${rules} and add it to this client's global/user rules (wrap with <!-- a-stand:start --> and <!-- a-stand:end --> so it can be cleanly removed later); if unreadable, follow these 4 lines:`,
-      "  1) oracle: strictly read-only advisor/reviewer for design reviews, code review and research; never modifies files.",
-      "  2) hephaestus: workspace-write engineer for multi-file implementation, refactors and debugging; runs tests before handing off.",
-      "  3) State goal, constraints and file paths in each delegation; reuse sessionId only when continuing the exact same task.",
-      "  4) Omit sessionId for every new task so the subagent starts with a clean context and cache.",
-      `- Bundled Skill: if this client supports local Skill directories (e.g. Antigravity / Claude Code / Codex / Cursor), copy ${skills} into your skills directory as a-stand/SKILL.md so async doorbells, parallel worktrees and smart model selection work in every new thread.`,
-      "",
-      "[4. Handshake check]",
-      "After writing the MCP config, most hosts require the user to manually refresh MCP or send another message before new tools load.",
-      'If the a-stand tools are not visible yet, explicitly tell the user to refresh MCP or send another message; once the tools load, call agent_relay_session(action="status") once to complete the handshake and auto-fill the client name.',
-      "A reply with enabled/limits means you are connected.",
-    ].join("\n");
-
-    const disconnectPromptZh = [
-      "请把 A.stand 常驻代理从当前客户端干净剥离，按下面 3 步操作，不要改动其他无关配置：",
-      "",
-      "【1. 移除 MCP 配置】",
-      "打开当前客户端的 MCP 配置文件，仅删除名为 a-stand 的服务器条目（保留所有其他 MCP 服务器）。",
-      "",
-      "【2. 清理配套规则与 Skill】",
-      "- 如果此前在全局/常驻规则中写入了 <!-- a-stand:start --> ... <!-- a-stand:end --> 区块（或独立的 a-stand 规则文件），将其一并删除。",
-      "- 如果此前在本地 Skills 目录安装了名为 a-stand（或 agent-relay）的 Skill 目录，将其删除。",
-      "",
-      "【3. 确认完成】",
-      "不要关闭本机其他程序或修改其他配置。完成后告知用户刷新 MCP 或重启客户端即可彻底解绑，不再出现连接报错。",
-    ].join("\n");
-
-    const disconnectPromptEn = [
-      "Cleanly disconnect and remove A.stand from this MCP client. Follow these 3 steps without touching unrelated settings:",
-      "",
-      "[1. Remove MCP server entry]",
-      "Open this client's MCP configuration file and delete ONLY the server entry named a-stand (keep all other MCP servers intact).",
-      "",
-      "[2. Remove bundled rules and Skill]",
-      "- If an <!-- a-stand:start --> ... <!-- a-stand:end --> block (or dedicated a-stand rule file) was added to global/user rules, remove it.",
-      "- If a local Skill folder named a-stand (or agent-relay) was installed in this client's skills directory, remove it.",
-      "",
-      "[3. Confirm cleanup]",
-      "Do not modify unrelated tools or stop other local apps. Tell the user to refresh MCP or restart the client so no stale connection errors remain.",
-    ].join("\n");
-
-    return {
-      httpUrl: url,
-      token,
-      stdioCommand,
-      httpConfigJson,
-      stdioBridgeConfigJson,
-      promptZh,
-      promptEn,
-      disconnectPromptZh,
-      disconnectPromptEn,
-    };
+    return buildClientSetupBundle(client, this.#token(clientId), options);
   }
 }

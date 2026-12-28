@@ -1,0 +1,198 @@
+/* ==========================================================================
+   Pool A #15 — Extensions batch import modal & high-contrast disabled switches
+   ========================================================================== */
+
+/* --- Disabled fold: dim only the left copy, never the switch -------------- */
+.ext-list.muted .ext-card {
+  opacity: 1;
+  background: var(--bg-subtle);
+}
+
+.ext-list.muted .ext-open {
+  opacity: 0.65;
+}
+
+.ext-list.muted .ext-open:hover,
+.ext-list.muted .ext-open:focus-visible {
+  opacity: 0.85;
+}
+
+.ext-list.muted .ext-card .ext-actions,
+.ext-list.muted .ext-card .switch {
+  opacity: 1;
+}
+
+/* --- Path row (manual paste + native pickers) ----------------------------- */
+.ext-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ext-path-input {
+  flex: 1 1 260px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.ext-pick {
+  flex: 0 0 auto;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* --- Scan checklist ------------------------------------------------------- */
+.ext-scan-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ext-scan-box {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.ext-scan-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.ext-scan-state.error {
+  color: var(--red);
+}
+
+.ext-scan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ext-scan-summary {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.ext-scan-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ext-scan-list {
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  max-height: 224px;
+  overflow-y: auto;
+}
+
+.ext-scan-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.ext-scan-row:last-child {
+  border-bottom: 0;
+}
+
+.ext-scan-row:hover {
+  background: var(--bg-subtle);
+}
+
+.ext-scan-check {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.ext-scan-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ext-scan-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ext-scan-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.ext-scan-path {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.ext-scan-exists {
+  flex: 0 0 auto;
+  height: 18px;
+  font-size: 10px;
+  background: var(--bg-active);
+  color: var(--ink-3);
+}
+
+.ext-scan-meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.ext-scan-row.exists .ext-scan-name,
+.ext-scan-row.exists .ext-scan-path,
+.ext-scan-row.exists .ext-scan-meta {
+  color: var(--ink-3);
+}
+
+.ext-scan-row.exists .ext-scan-name {
+  font-weight: 400;
+}
+
+@media (max-width: 640px) {
+  .ext-path-input {
+    flex-basis: 100%;
+  }
+
+  .ext-scan-row {
+    flex-wrap: wrap;
+  }
+
+  .ext-scan-meta {
+    width: 100%;
+    padding-left: 28px;
+  }
+}

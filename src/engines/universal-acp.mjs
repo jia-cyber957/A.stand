@@ -1,159 +1,48 @@
-import { spawn } from "node:child_process";
-import path from "node:path";
-import readline from "node:readline";
+import { hasProcessLeases, pooledAcpClient, processBudget, SLOT_TIER_COLD, SLOT_TIER_HOT, SLOT_TIER_WARM } from "./acp-base/pool.mjs";
 import { ROLE_SPECS } from "../core/constants.mjs";
+import { isUnsupportedReasoning } from "../core/error-classify.mjs";
 import { resolveCliPresetBinary } from "../core/paths.mjs";
-import { normalizeUsage } from "../core/telemetry.mjs";
-import { proxyFingerprint, safeKill, utf8EnvChecked } from "./base.mjs";
+import { proxyFingerprint } from "./base.mjs";
+import { advertisedAcpEffort, recognizedEffortTier, resolveAcpEffortCandidates } from "./acp/config-options.mjs";
+import { buildAcpEnv, launchForShell, markRateLimitError, normalizeCwd } from "./universal-acp/env.mjs";
+import { collectAcpModelOptions, normalizeAcpUsage } from "./universal-acp/options.mjs";
+import { connectAcpClient } from "./universal-acp/client.mjs";
+import { createTurnStreamListener } from "./universal-acp/activity.mjs";
+import { ACP_CANCEL_MS, ACP_IDLE_MS, closeAcpClient, isAcpLive, releaseAcpClients, retainAcp, setAcpSlotTier } from "./acp-base/lifecycle.mjs";
+import { emptyTurnError } from "./acp-base/output.mjs";
+import { ENFORCED_READ_ONLY_MODES } from "./acp-base/permissions.mjs";
+import { bindAfterglow } from "./universal-acp/afterglow.mjs";
+import { listAcpModels, runAcpHealthCheck } from "./universal-acp/models.mjs";
+import { detectEngineQuotaNotice } from "./doubao/limit-notice.mjs";
+import { createAcpQuotaCollector } from "./quota-usage.mjs";
+import { countCodebuddyUsageSteps, readCodebuddyTurnUsage } from "./acp/codebuddy-usage.mjs";
 
-const MODELS_TTL_MS = 300_000, MODELS_EMPTY_RETRY_MS = 15_000, MODELS_TIMEOUT_MS = 25_000, HEALTH_TIMEOUT_MS = 15_000;
+export { buildAcpEnv, launchForShell, markRateLimitError } from "./universal-acp/env.mjs";
+export { collectAcpModelOptions, normalizeAcpUsage } from "./universal-acp/options.mjs";
+
 const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000, DEFAULT_ABSOLUTE_TIMEOUT_MS = 7_200_000;
-const READ_ONLY_TOOL_RE = /^(read|view|open|search|grep|glob|find|list|ls|stat|inspect|cat|head|tail|describe)\b/i;
-const WRITE_TOOL_RE = /\b(write|edit|delete|remove|create|move|rename|patch|apply|shell|command|exec|execute|run|terminal|spawn|bash|sh|powershell|cmd|mkdir|rm|cp|mv|chmod)\b/i;
-const RATE_LIMIT_RE = /\b429\b|rate[\s_-]?limit|too many requests|quota|credits?\b|insufficient|balance/i;
-const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"];
-/**
- * Dead loopback proxies (e.g. a stopped 127.0.0.1:10808 left over from a TUN/VPN
- * tool) are dropped for every engine by utf8EnvChecked(). Only Doubao clears the
- * proxy variables unconditionally, mirroring the login path in cli-login.mjs:
- * other engines must keep a *live* local proxy, otherwise MiniMax Global breaks
- * while the user is outside a VPN.
- */
-export async function buildAcpEnv(engineId) {
-  const env = await utf8EnvChecked();
-  if (engineId !== "doubao") return env;
-  for (const key of PROXY_ENV_KEYS) {
-    if (env[key]) env[key] = "";
-  }
-  return env;
-}
-/**
- * Normalize a working directory into a stable map key plus the absolute path
- * used to spawn the child process. Windows paths are case-insensitive, so the
- * key is lowercased there to avoid two clients for the same directory.
- */
-function normalizeCwd(cwd) {
-  const resolved = path.resolve(cwd || process.cwd());
-  return { key: process.platform === "win32" ? resolved.toLowerCase() : resolved, resolved };
-}
-const round1 = (n) => Math.round(n * 10) / 10;
-const asNumber = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
-function oneLine(text, max = 140) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
-function nonEmptyDetail(val) {
-  if (val == null) return "";
-  if (typeof val === "string") return val.trim().slice(0, 2000);
-  if (Array.isArray(val)) return val.length ? JSON.stringify(val).slice(0, 2000) : "";
-  if (typeof val === "object") return Object.keys(val).length ? JSON.stringify(val).slice(0, 2000) : "";
-  return String(val).slice(0, 2000);
-}
-export function launchForShell(command, args, useShell) {
-  if (!useShell || process.platform !== "win32") return { command, args, windowsVerbatimArguments: false };
-  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
-  const inner = [quote(command), ...args.map(quote)].join(" ");
-  return {
-    command: process.env.ComSpec || "cmd.exe",
-    args: ["/d", "/s", "/c", `"${inner}"`],
-    windowsVerbatimArguments: true,
-  };
-}
-export function markRateLimitError(err, extra = "") {
-  const text = `${err?.message || err || ""} ${extra || ""}`.toLowerCase();
-  if (RATE_LIMIT_RE.test(text)) {
-    err.isRateLimit = true;
-    if (/credits?|insufficient|balance|quota/.test(text)) err.isQuotaDepleted = true;
-    if (!err.resetsAtMs && !err.isQuotaDepleted) err.resetsAtMs = Date.now() + 60 * 60_000;
-  }
+
+// Enforce only an explicit caller sandbox, never infer capabilities from a role.
+function readOnlyModeRejectedError(engineId, mode, cause) {
+  const detail = cause?.message || String(cause || "no enforced read-only mode declared");
+  const err = new Error(
+    `[READ_ONLY_MODE_REJECTED] ${engineId} refused enforced read-only mode "${mode || "(undeclared)"}" for explicit read-only sandbox: ${detail}. ` +
+    `No prompt was sent; the requested sandbox was unavailable.`
+  );
+  err.code = "READ_ONLY_MODE_REJECTED";
+  err.cause = cause;
   return err;
 }
-function isReadOnlyPermission(params) {
-  const tool = params?.toolCall || params || {};
-  const kind = String(tool.kind || params?.kind || "").toLowerCase();
-  const title = String(tool.title || params?.title || "");
-  if (WRITE_TOOL_RE.test(kind) || WRITE_TOOL_RE.test(title)) return false;
-  return ["read", "search", "fetch", "think"].includes(kind) || READ_ONLY_TOOL_RE.test(title);
-}
-function pickOption(options, kinds) {
-  for (const kind of kinds) {
-    const match = options.find((option) => String(option?.kind || "") === kind);
-    if (match) return match;
-  }
-  return null;
-}
-/**
- * Flatten ACP model catalogs from either:
- *  - `configOptions` array (`{ id/category: "model", options: [...] }`, used by OpenCode / Doubao / MiniMax Code)
- *  - `session/new` result object (`{ configOptions, models: { availableModels: [...] } }`, used by Qoder CN / Global)
- */
-export function collectAcpModelOptions(source) {
-  const configOptions = Array.isArray(source) ? source : source?.configOptions;
-  const catalog = (Array.isArray(configOptions) ? configOptions : []).find(
-    (option) => option?.id === "model" || option?.category === "model"
-  );
-  const out = [], seen = new Set();
-  const push = (value, name = "", description = "") => {
-    const clean = typeof value === "string" ? value.trim() : "";
-    if (!clean || seen.has(clean)) return;
-    seen.add(clean);
-    out.push({
-      value: clean,
-      name: typeof name === "string" ? name.trim() : "",
-      ...(description ? { description: String(description).trim() } : {}),
-    });
-  };
-  const walk = (items) => {
-    for (const item of Array.isArray(items) ? items : []) {
-      if (!item || typeof item !== "object") continue;
-      if (Array.isArray(item.options)) { walk(item.options); continue; }
-      const value =
-        typeof item.value === "string"
-          ? item.value
-          : typeof item.modelId === "string"
-          ? item.modelId
-          : typeof item.id === "string"
-          ? item.id
-          : "";
-      push(value, item.name || item.displayName || "", item.description || "");
-    }
-  };
-  walk(catalog?.options);
-  if (!Array.isArray(source)) {
-    const avail = source?.models?.availableModels || source?.availableModels || [];
-    walk(avail);
-  }
-  return out;
-}
-/**
- * OpenCode reports inputTokens EXCLUDING cachedReadTokens while totalTokens covers both.
- * Detect that shape and normalize to normalizeUsage's inclusive contract.
- */
-export function normalizeAcpUsage(raw, { contextWindow = null, contextUsed = null } = {}) {
-  if (!raw || typeof raw !== "object") {
-    const usage = normalizeUsage("openai", contextWindow ? { contextWindow } : null);
-    if (contextWindow && contextUsed != null) usage.contextPct = round1((contextUsed / contextWindow) * 100);
-    return usage;
-  }
-  const input = asNumber(raw.inputTokens ?? raw.input_tokens ?? raw.prompt_tokens);
-  const cached = asNumber(raw.cachedReadTokens ?? raw.cacheReadInputTokens ?? raw.cachedInputTokens ?? raw.cache_read_input_tokens);
-  const cacheWrite = asNumber(raw.cachedWriteTokens ?? raw.cacheWriteInputTokens ?? raw.cachedWriteInputTokens ?? raw.cache_write_input_tokens);
-  const output = asNumber(raw.outputTokens ?? raw.output_tokens ?? raw.completion_tokens);
-  const total = asNumber(raw.totalTokens ?? raw.total_tokens);
-  let totalInput = input;
-  if (input != null && cached != null && total != null) {
-    const expected = input + cached + (output || 0);
-    if (Math.abs(total - expected) <= Math.max(2, Math.round(total * 0.02))) totalInput = input + cached;
-  }
-  const usage = normalizeUsage("openai", {
-    inputTokens: totalInput, cachedInputTokens: cached, cacheWriteInputTokens: cacheWrite,
-    outputTokens: output, contextWindow: contextWindow ?? raw.contextWindow,
-  });
-  if (contextWindow && contextUsed != null) usage.contextPct = round1((contextUsed / contextWindow) * 100);
-  return usage;
-}
+const NON_THINKING_MODEL = /(?:^|[/:_-])(?:non[-_]?thinking|no[-_]?thinking|instant)(?:$|[/:_-])/i;
+
 export class UniversalAcpEngine {
-  constructor(descriptor, resolveBinaryFn = resolveCliPresetBinary) {
+  supportsLaunchOverlay = true;
+
+  constructor(descriptor, resolveBinaryFn = resolveCliPresetBinary, { reapIdleMs = ACP_IDLE_MS, cancelMs = ACP_CANCEL_MS, budget = processBudget } = {}) {
+    this.processBudget = budget;
+    this.reapIdleMs = reapIdleMs;
+    this.cancelMs = cancelMs;
+    this.shuttingDown = false;
     this.id = descriptor.id;
     this.descriptor = descriptor;
     this.resolveBinaryFn = resolveBinaryFn;
@@ -163,126 +52,20 @@ export class UniversalAcpEngine {
     this.connecting = new Map();
     this.sessions = new Map();
     this.busy = new Set();
-    this.pendingCancels = new Set();
     this.latestModels = [];
     this.modelsFetchedAt = 0;
     this.modelsPromise = null;
-  }
-  #resolveBinary() {
-    const bin = this.resolveBinaryFn?.(this.descriptor);
-    if (!bin?.command) {
-      throw new Error(`${this.descriptor.labelEn || this.id} CLI is not installed. Install via: ${this.descriptor.installCmd || "(see docs)"}`);
-    }
-    return bin;
-  }
-  async #connect(cwdKey, normalizedCwd, env, fingerprint) {
-    const bin = this.#resolveBinary();
-    const launched = launchForShell(bin.command, this.descriptor.args || [], bin.useShell);
-    const proc = spawn(launched.command, launched.args, {
-      cwd: normalizedCwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      ...(launched.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      env,
-    });
-    const state = { proc, cwdKey, cwd: normalizedCwd, proxyFingerprint: fingerprint, initialized: false, agentInfo: null, nextId: 1, pending: new Map(), listeners: new Map(), sessionRoles: new Map(), sessions: new Set(), stderrRing: [] };
-    const sendRaw = (obj) => {
-      if (!proc.stdin?.writable) throw new Error("ACP stdin closed");
-      proc.stdin.write(`${JSON.stringify(obj)}\n`);
-    };
-    const request = (method, params = {}, timeoutMs = 45_000) =>
-      new Promise((resolve, reject) => {
-        const id = state.nextId++;
-        const timer = timeoutMs > 0
-          ? setTimeout(() => {
-              state.pending.delete(id);
-              reject(Object.assign(new Error(`[${this.id}] ACP ${method} timeout after ${timeoutMs}ms`), { method }));
-            }, timeoutMs)
-          : null;
-        timer?.unref?.();
-        state.pending.set(id, {
-          method,
-          resolve: (value) => { if (timer) clearTimeout(timer); resolve(value); },
-          reject: (err) => { if (timer) clearTimeout(timer); reject(err); },
-        });
-        sendRaw({ jsonrpc: "2.0", id, method, params });
-      });
-    state.sendRaw = sendRaw;
-    state.request = request;
-
-    proc.on("error", (err) => {
-      for (const pending of state.pending.values()) pending.reject(err);
-      state.pending.clear();
-    });
-    proc.on("exit", (code, signal) => {
-      const err = new Error(`[${this.id}] ACP process exited (code=${code}, signal=${signal})`);
-      for (const pending of state.pending.values()) pending.reject(err);
-      state.pending.clear();
-      for (const listener of state.listeners.values()) listener({ method: "__exit__", params: { code } });
-      state.listeners.clear();
-      if (this.clients.get(cwdKey) === state) this.clients.delete(cwdKey);
-    });
-    readline.createInterface({ input: proc.stdout }).on("line", (line) => {
-      const trimmed = String(line || "").trim();
-      if (!trimmed) return;
-      let msg;
-      try { msg = JSON.parse(trimmed); } catch { return; }
-      if (msg.id !== undefined && msg.method === "session/request_permission") { this.#answerPermission(state, msg); return; }
-      if (msg.id !== undefined && msg.method) {
-        try { sendRaw({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not supported" } }); } catch {}
-        return;
-      }
-      if (msg.id !== undefined && (msg.result !== undefined || msg.error !== undefined)) {
-        const pending = state.pending.get(msg.id);
-        if (!pending) return;
-        state.pending.delete(msg.id);
-        if (msg.error) {
-          const err = new Error(`[${this.id}] ACP ${pending.method}: ${JSON.stringify(msg.error)}`);
-          err.acpError = msg.error;
-          pending.reject(err);
-        } else pending.resolve(msg.result);
-        return;
-      }
-      if (msg.method === "session/update" && msg.params?.update?.sessionUpdate === "config_option_update") {
-        if (Array.isArray(msg.params.update.configOptions)) {
-          state.lastConfigOptions = msg.params.update.configOptions;
-        }
-      }
-      const listener = msg.method && msg.params?.sessionId ? state.listeners.get(msg.params.sessionId) : null;
-      if (listener) listener(msg);
-    });
-    readline.createInterface({ input: proc.stderr }).on("line", (line) => {
-      if (!line.trim()) return;
-      state.stderrRing.push(line.trim());
-      if (state.stderrRing.length > 40) state.stderrRing.shift();
-    });
-    try {
-      const init = await request("initialize", {
-        protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "agent-relay", version: "1.0.0" },
-      }, 20_000);
-      state.agentInfo = init?.agentInfo || null;
-      state.initialized = true;
-      this.clients.set(cwdKey, state);
-      return state;
-    } catch (err) {
-      await safeKill(proc).catch(() => {});
-      throw markRateLimitError(err, state.stderrRing.join("\n"));
-    }
   }
   /**
    * A client is idle when no turn is streaming on it and no request is in
    * flight. Only idle clients may be recycled on a proxy state flip.
    */
   #isClientIdle(state) {
-    if (!state) return true;
-    if (state.listeners?.size) return false;
-    if (state.pending?.size) return false;
-    for (const sessionId of state.sessions || []) {
-      if (this.busy.has(sessionId)) return false;
-    }
-    return true;
+    return !hasProcessLeases(state);
   }
   #clientForSession(sessionId) {
+    const active = [...this.clients.values()].find((state) => state.turns.has(sessionId));
+    if (active) return active;
     for (const state of this.clients.values()) {
       if (state.sessions?.has(sessionId)) return state;
     }
@@ -290,77 +73,165 @@ export class UniversalAcpEngine {
   }
   #anyLiveClient() {
     for (const state of this.clients.values()) {
-      if (state.initialized && state.proc && state.proc.exitCode === null) return state;
+      if (isAcpLive(state) && !state.extraArgs.length) return state;
     }
     return null;
   }
-  async #ensureClient(cwd) {
+  async #ensureClient(cwd, signal, { env: overlayEnv, extraArgs = [] } = {}) {
     const { key: cwdKey, resolved: normalizedCwd } = normalizeCwd(cwd);
-    const env = await buildAcpEnv(this.id);
+    const poolKey = extraArgs.length || Object.keys(overlayEnv || {}).length
+      ? JSON.stringify([cwdKey, extraArgs, overlayEnv]) : cwdKey;
+    const env = { ...(await buildAcpEnv(this.id)), ...overlayEnv };
     const fp = proxyFingerprint(env);
-    const existing = this.clients.get(cwdKey);
-    if (existing?.initialized && existing.proc && existing.proc.exitCode === null) {
-      const proxyFlipped = Boolean(existing.proxyFingerprint) && existing.proxyFingerprint !== fp;
-      if (!proxyFlipped || !this.#isClientIdle(existing)) return existing;
-      // The proxy state flipped while this client was idle: recycle the child
-      // process so the next turn runs with a fresh environment.
-      this.clients.delete(cwdKey);
-      await safeKill(existing.proc).catch(() => {});
-    }
-    const pending = this.connecting.get(cwdKey);
-    if (pending) return pending;
-    const promise = this.#connect(cwdKey, normalizedCwd, env, fp);
-    this.connecting.set(cwdKey, promise);
-    try {
-      return await promise;
-    } finally {
-      if (this.connecting.get(cwdKey) === promise) this.connecting.delete(cwdKey);
-    }
+    if (this.shuttingDown) throw new Error("ACP engine is shutting down");
+    return pooledAcpClient(this, poolKey, () =>
+      connectAcpClient(this, { cwdKey, poolKey, normalizedCwd, env, extraArgs, fingerprint: fp, signal }), {
+      close: closeAcpClient,
+      reuse: (state) => !state.proxyFingerprint || state.proxyFingerprint === fp || !this.#isClientIdle(state),
+    });
   }
-  #answerPermission(state, msg) {
-    const params = msg.params || {};
-    const role = state.sessionRoles.get(params.sessionId) || "oracle";
-    const options = Array.isArray(params.options) ? params.options : [];
-    const allow = pickOption(options, ["allow_once", "allow_always"]) || options.find((o) => /allow/i.test(String(o?.kind || "")));
-    const reject = pickOption(options, ["reject_once", "reject_always"]) || options.find((o) => /reject/i.test(String(o?.kind || "")));
-    let chosen = null;
-    if (role === "hephaestus") chosen = allow || options[0] || null;
-    else if (isReadOnlyPermission(params)) chosen = allow || null;
-    else chosen = reject || null;
-    try {
-      state.sendRaw({
-        jsonrpc: "2.0", id: msg.id,
-        result: chosen ? { outcome: { outcome: "selected", optionId: chosen.optionId } } : { outcome: { outcome: "cancelled" } },
-      });
-    } catch {}
-  }
-  async #configureSession(state, sessionId, { role, model, effort }) {
-    const mode = role === "oracle" ? this.descriptor.readOnlyMode || "plan" : this.descriptor.writeMode || "build";
+  async #configureSession(state, sessionId, { sandbox, model, effort, reasoningMode, signal, reasoning }) {
+    const protectedMode=sandbox==="read-only";
+    const declaredMode = String(this.descriptor.readOnlyMode || "").trim();
+    if (protectedMode && !ENFORCED_READ_ONLY_MODES.has(declaredMode.toLowerCase())) {
+      throw readOnlyModeRejectedError(this.id, declaredMode, new Error(
+        `descriptor declares readOnlyMode "${declaredMode || "(empty)"}", which is not an enforced read-only mode`
+      ));
+    }
+    const mode = protectedMode ? declaredMode : this.descriptor.writeMode || "build";
     if (mode) {
-      try { await state.request("session/set_mode", { sessionId, modeId: mode }, 10_000); } catch {}
+      try {
+        await state.request("session/set_mode", { sessionId, modeId: mode }, 10_000);
+        // Only a session whose read-only mode was actually applied may be granted a terminal.
+        if (protectedMode) state.readOnlyModes.set(sessionId, mode);
+      } catch (err) {
+
+        if (protectedMode) throw readOnlyModeRejectedError(this.id, mode, err);
+      }
+    }
+    const requestOption = async (configId, value) => {
+      signal?.throwIfAborted();
+      const result = await state.request("session/set_config_option", { sessionId, configId, value }, 10_000);
+      if (Array.isArray(result?.configOptions)) state.sessionConfigOptions.set(sessionId, result.configOptions);
+    };
+    const initialOptions = state.sessionConfigOptions.get(sessionId);
+    const modelOption = initialOptions?.find((option) => option?.id === "model" || option?.category === "model");
+    reasoning.option = advertisedAcpEffort(initialOptions);
+    if (model?.modelName) {
+      const models = collectAcpModelOptions(initialOptions);
+      let selected = models.find(({ value }) => value === model.modelName) ??
+        models.find(({ name }) => name === model.modelName);
+      if (!selected && models.length) {
+        const labels = [model.displayName, model.displayNameZh, model.name, model.modelName]
+          .map((label) => String(label || "").trim().toLowerCase()).filter(Boolean);
+        const matches = models.filter(({ name }) => labels.includes(String(name || "").trim().toLowerCase()));
+        if (matches.length === 1) selected = matches[0];
+      }
+      if (models.length && !selected) {
+        const preview = models.slice(0, 5)
+          .map(({ value, name }) => name && name !== value ? `${value} (${name})` : value).join(", ");
+        throw new Error(`[${this.id}] ACP did not advertise model ${model.modelName} (available: ${preview}${models.length > 5 ? ", …" : ""}). ` +
+          `Refresh the CLI model list in 「模型供应商」 or switch account.`);
+      }
+      const value = selected?.value ?? model.modelName;
+      reasoning.resolvedModel = value;
+      if (modelOption?.currentValue !== value) {
+        try { await requestOption(modelOption?.id || "model", value); } catch (error) {
+          if (model.mounted || modelOption || isUnsupportedReasoning(error) || signal?.aborted) throw error;
+        }
+      }
+      reasoning.option = advertisedAcpEffort(state.sessionConfigOptions.get(sessionId));
+    }
+    let appliedEffort = "default";
+    if (reasoning.option && reasoningMode !== "omit") {
+      const { id, values, minimum } = reasoning.option;
+      const requested = resolveAcpEffortCandidates(effort, values)[0];
+      const useMinimum = reasoningMode === "minimum" || model?.thinking === false ||
+        NON_THINKING_MODEL.test(model?.modelName || "");
+      const value = requested === undefined && !useMinimum
+        ? null
+        : useMinimum ? minimum : values.find((item) => item.trim().toLowerCase() === requested) ?? minimum;
+      // Adapter boundary: only recognised tiers (or a ranked disable word for a genuinely
+      // non-thinking model) may be sent/reported. An unrecognised upstream string — or no
+      // applicable candidate at all — is reported honestly as unapplied, never echoed.
+      const DISABLE_WORDS = new Set(["off", "none", "disabled", "minimal", "min", "minimum"]);
+      if (value !== null && (recognizedEffortTier(value) || (useMinimum && DISABLE_WORDS.has(value.trim().toLowerCase())))) {
+        await requestOption(id, value);
+        appliedEffort = value;
+      } else {
+        appliedEffort = "unapplied";
+      }
     }
     const attempts = [];
-    if (model?.modelName) attempts.push(["model", model.modelName]);
-    const effortValue = ["off", "low", "medium", "high"].includes(effort) ? effort : "medium";
-    attempts.push(["effort", effortValue], ["thought_level", effortValue], ["reasoning_effort", effortValue], ["thinkingEffort", effortValue]);
     if (mode) attempts.push(["mode", mode]);
-    if (role === "hephaestus") attempts.push(["permissionMode", "bypassPermissions"]);
+    if (sandbox === "danger-full-access") attempts.push(["permissionMode", "bypassPermissions"]);
     for (const [configId, value] of attempts) {
-      try { await state.request("session/set_config_option", { sessionId, configId, value }, 10_000); } catch {}
+      try {
+        await requestOption(configId, value);
+      } catch (err) {
+
+        if (protectedMode && configId === "mode") throw readOnlyModeRejectedError(this.id, value, err);
+        if (signal?.aborted || (reasoningMode !== "omit" && isUnsupportedReasoning(err))) throw err;
+      }
     }
+    return appliedEffort;
   }
-  async runTurn({ cwd, role, model, effort = "medium", prompt, existingSessionId, requireResume = false, onActivity, onSessionReady, idleTimeoutMs, absoluteTimeoutMs }) {
+  async runTurn({ cwd, role, sandbox="workspace-write", model, effort = "medium", prompt, existingSessionId, requireResume = false, onActivity, onSessionReady, onAfterglow, idleTimeoutMs, absoluteTimeoutMs, signal, launchOverlay, extraArgs, disposable = false }, disposableOption = disposable) {
     const startedAt = Date.now();
     const spec = ROLE_SPECS[role] || ROLE_SPECS.oracle;
-    const { key: cwdKey, resolved: normalizedCwd } = normalizeCwd(cwd);
-    const state = await this.#ensureClient(normalizedCwd);
+    const { resolved: normalizedCwd } = normalizeCwd(cwd);
+    const state = await this.#ensureClient(normalizedCwd, signal, launchOverlay || { extraArgs });
+    const release = retainAcp(state);
+    if (!release) throw new Error("ACP process exited before starting the turn");
+    try {
+      const reasoning = {};
+      const options = { normalizedCwd, startedAt, spec, role, sandbox, model, effort, prompt, reasoning,
+        existingSessionId, requireResume, onActivity, onSessionReady, onAfterglow, idleTimeoutMs, absoluteTimeoutMs, signal };
+      try {
+        return await this.#runClientTurn(state, options);
+      } catch (err) {
+        if (err.code === "READ_ONLY_MODE_REJECTED") throw err;
+        if (requireResume || err.isInterrupted || err.isPromptTimeout || err.guardHeld || !isUnsupportedReasoning(err)) throw err;
+        // D11: exactly ONE same-model retry with the reasoning parameter stripped. Never
+        // replay blindly once the failed turn already executed tools — its side effects
+        // may have landed, so the caller must decide instead.
+        if (err.acpToolsExecuted || reasoning.toolExecuted) throw err;
+        signal?.throwIfAborted();
+        try {
+          return await this.#runClientTurn(state, { ...options, existingSessionId: "", reasoningMode: "omit" });
+        } catch (retryError) {
+          if (retryError.guardHeld || retryError.isInterrupted || retryError.isPromptTimeout || signal?.aborted) throw retryError;
+        }
+        throw err;
+      }
+    } finally {
+      if (disposableOption && state.sessions.size <= 1) {
+        setAcpSlotTier(state, SLOT_TIER_COLD);
+      } else {
+        setAcpSlotTier(state, SLOT_TIER_HOT);
+        for (const other of this.clients.values()) {
+          if (other === state || other.cwdKey === state.cwdKey || hasProcessLeases(other)) continue;
+          // Only a still-hot idle sibling is demoted: an already warm/cold client keeps its
+          // tier, its `idleSince` and its armed idle timer instead of being reset every turn.
+          if (other.slotTier && other.slotTier !== SLOT_TIER_HOT) continue;
+          setAcpSlotTier(other, SLOT_TIER_WARM);
+        }
+      }
+      release();
+    }
+  }
+
+  async #runClientTurn(state, { normalizedCwd, startedAt, spec, role, sandbox, model, effort, reasoningMode, prompt, reasoning,
+    existingSessionId, requireResume, onActivity, onSessionReady, onAfterglow, idleTimeoutMs, absoluteTimeoutMs, signal }) {
+    signal?.throwIfAborted();
     let sessionId = existingSessionId || "";
     let reused = false, resumedFromDisk = false;
-    if (sessionId && this.sessions.get(sessionId) === cwdKey) reused = true;
+    if (sessionId && state.sessions.has(sessionId)) reused = true;
     else if (sessionId) {
       try {
-        await state.request("session/load", { sessionId, cwd: normalizedCwd, mcpServers: [] }, 20_000);
-        this.sessions.set(sessionId, cwdKey);
+        const loaded = await state.request("session/load", { sessionId, cwd: normalizedCwd, mcpServers: [] }, 20_000);
+        if (Array.isArray(loaded?.configOptions)) state.sessionConfigOptions.set(sessionId, loaded.configOptions);
+        this.sessions.set(sessionId, state.poolKey);
         state.sessions.add(sessionId);
         reused = resumedFromDisk = true;
       } catch (err) {
@@ -372,28 +243,26 @@ export class UniversalAcpEngine {
       const created = await state.request("session/new", { cwd: normalizedCwd, mcpServers: [] }, 30_000);
       sessionId = created?.sessionId;
       if (!sessionId) throw new Error(`[${this.id}] ACP session/new returned no sessionId`);
-      this.sessions.set(sessionId, cwdKey);
+      if (Array.isArray(created?.configOptions)) state.sessionConfigOptions.set(sessionId, created.configOptions);
+      this.sessions.set(sessionId, state.poolKey);
       state.sessions.add(sessionId);
     }
     if (this.busy.has(sessionId)) throw new Error(`[${this.id}] session ${sessionId} already has an active turn`);
+    if (state.afterglow.get(sessionId)?.leased) throw new Error("ACP session is suspended awaiting background output");
+    state.afterglow.get(sessionId)?.end("superseded");
     this.busy.add(sessionId);
-    this.pendingCancels.delete(sessionId);
-    state.sessionRoles.set(sessionId, role);
-    await this.#configureSession(state, sessionId, { role, model, effort });
-    if (this.pendingCancels.delete(sessionId)) {
-      try { state.sendRaw({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }); } catch {}
-    }
-    onSessionReady?.(sessionId);
-
-    let text = "", rawUsage = null, contextWindow = null, contextUsed = null, lastEmit = 0;
+    let finishCancel;
+    const turn = { done: new Promise((resolve) => { finishCancel = resolve; }), cancelled: false };
+    state.turns.set(sessionId, turn);
+    state.sessionRoles.set(sessionId, sandbox);
+    const stream = { text: "", rawUsage: null, contextWindow: null, contextUsed: null };
     const actions = [];
-    const toolMeta = new Map(); // toolCallId -> { title, kind }
-    const thoughtBuffers = new Map(); // messageId -> accumulated text
-    let lastThoughtEmit = 0;
+    let promptStarted = false;
     let idleTimer = null, absoluteTimer = null, failTimeout = null;
     const timeoutPromise = new Promise((_, reject) => { failTimeout = reject; });
+    timeoutPromise.catch(() => {});
     const expire = (reason) => {
-      try { state.sendRaw({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } }); } catch {}
+      void this.interruptTurn(sessionId);
       const err = new Error(`[${this.id}] ACP turn exceeded the ${reason} deadline`);
       err.isPromptTimeout = true;
       failTimeout(err);
@@ -403,188 +272,193 @@ export class UniversalAcpEngine {
       idleTimer = setTimeout(() => expire("idle"), Math.max(100, Number(idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS));
       idleTimer.unref?.();
     };
-    absoluteTimer = setTimeout(() => expire("absolute"), Math.max(100, Number(absoluteTimeoutMs) || DEFAULT_ABSOLUTE_TIMEOUT_MS));
-    armIdle();
-
-    state.listeners.set(sessionId, (msg) => {
-      if (msg.method === "__exit__") return failTimeout(new Error(`[${this.id}] ACP process exited mid-turn`));
-      if (msg.method !== "session/update") return;
-      const update = msg.params?.update || {};
-      armIdle();
-      if (update.sessionUpdate === "agent_message_chunk" && update.content?.text) {
-        text += update.content.text;
-        if (Date.now() - lastEmit >= 700) {
-          lastEmit = Date.now();
-          onActivity?.({ id: `msg_${startedAt}_${update.messageId || "anon"}`, type: "output", kind: "output", title: oneLine(text), status: "running", summary: oneLine(text), detail: text.slice(0, 4000) });
-        }
-      } else if (update.sessionUpdate === "agent_thought_chunk") {
-        const chunk = String(update.content?.text || "");
-        if (chunk) {
-          const mid = update.messageId || `thought_${startedAt}`;
-          const acc = (thoughtBuffers.get(mid) || "") + chunk;
-          thoughtBuffers.set(mid, acc);
-          const now = Date.now();
-          if (now - lastThoughtEmit >= 700) {
-            lastThoughtEmit = now;
-            onActivity?.({ id: `thought_${mid}`, type: "thought", kind: "thought", title: "", status: "running", summary: `思考: ${oneLine(acc, 120)}`, detail: acc.slice(0, 4000) });
-          }
-        }
-      } else if (update.sessionUpdate === "tool_call") {
-        const callId = update.toolCallId || update.callId || update.id || `tool_${startedAt}_${toolMeta.size}`;
-        const title = String(update.title || update.name || "").trim() || "tool call";
-        const kind = update.kind || "cmd";
-        toolMeta.set(callId, { title, kind });
-        actions.push(title);
-        onActivity?.({ id: callId, type: "cmd_start", kind, title, status: "running", summary: title, detail: nonEmptyDetail(update.rawInput) });
-      } else if (update.sessionUpdate === "tool_call_update" && ["completed", "failed"].includes(String(update.status || ""))) {
-        const failed = update.status === "failed";
-        const callId = update.toolCallId || update.callId || update.id || `tool_${startedAt}`;
-        const prev = toolMeta.get(callId);
-        const title = String(update.title || update.name || prev?.title || "tool call").trim() || "tool call";
-        const kind = update.kind || prev?.kind || "cmd";
-        onActivity?.({ id: callId, type: failed ? "cmd_err" : "cmd_done", kind, title, status: failed ? "error" : "done", summary: `${failed ? "✗" : "✓"} ${title}`, detail: nonEmptyDetail(update.rawOutput ?? update.content) });
-      } else if (update.sessionUpdate === "usage_update") {
-        if (typeof update.size === "number") contextWindow = update.size;
-        if (typeof update.used === "number") contextUsed = update.used;
-      }
-      if (update.usage || msg.params?.usage) rawUsage = { ...(rawUsage || {}), ...(update.usage || msg.params.usage) };
-    });
-
-    const fullPrompt = reused ? prompt : `[Role Instructions]\n${spec.developerInstructions}\n\n[Task]\n${prompt}`;
     try {
-      const result = await Promise.race([
-        state.request("session/prompt", { sessionId, prompt: [{ type: "text", text: fullPrompt }] }, 0),
-        timeoutPromise,
-      ]);
-      if (result?.usage || result?._meta?.usage) rawUsage = { ...(rawUsage || {}), ...(result.usage || result._meta.usage) };
-      const usage = normalizeAcpUsage(rawUsage, { contextWindow, contextUsed });
-      const stopReason = String(result?.stopReason || "").toLowerCase();
+      const appliedEffort = await this.#configureSession(state, sessionId, { sandbox, model, effort, reasoningMode, signal, reasoning });
+      signal?.throwIfAborted();
+      onSessionReady?.(sessionId);
+      if (turn.cancelled) {
+        return { sessionId, interrupted: true, usage: normalizeAcpUsage(null), text: "" };
+      }
+      absoluteTimer = setTimeout(() => expire("absolute"), Math.max(100, Number(absoluteTimeoutMs) || DEFAULT_ABSOLUTE_TIMEOUT_MS));
+      absoluteTimer.unref?.();
+      armIdle();
+
+      const listener = createTurnStreamListener({
+        engineId: this.id, startedAt, actions, stream, onActivity, armIdle, failTimeout,
+      });
+      // Native upstream quota tap: only an explicit quota payload becomes `quotaUsage`; the
+      // listener's own token/context fields are never treated as an allowance.
+      const quotaCollector = createAcpQuotaCollector({ engineId: this.id });
+      state.listeners.set(sessionId, quotaCollector.wrap(listener));
+
+      const codebuddyLinesBefore = this.id === "codebuddy" ? countCodebuddyUsageSteps(sessionId, normalizedCwd) : 0;
+      const fullPrompt = reused ? prompt : `[Role Instructions]\n${spec.developerInstructions}\n\n[Task]\n${prompt}`;
+      promptStarted = true;
+      const promptRpc = state.request("session/prompt", { sessionId, prompt: [{ type: "text", text: fullPrompt }] }, 0);
+      promptRpc.then(finishCancel, finishCancel);
+      let result;
+      try {
+        result = await Promise.race([promptRpc, timeoutPromise]);
+      } finally {
+        listener.finish();
+      }
+      const codebuddyUsage = this.id === "codebuddy"
+        ? await readCodebuddyTurnUsage(sessionId, normalizedCwd, codebuddyLinesBefore) : null;
+      if (codebuddyUsage?.usage) stream.rawUsage = { ...(stream.rawUsage || {}), ...codebuddyUsage.usage };
+      if (result?.usage || result?._meta?.usage) stream.rawUsage = { ...(stream.rawUsage || {}), ...(result.usage || result._meta.usage) };
+      // Some agents return the quota in the prompt result instead of a notification.
+      quotaCollector.collect({ method: "session/update", params: { sessionId, update: result?._meta || {} } });
+      const usage = normalizeAcpUsage(stream.rawUsage, { contextWindow: stream.contextWindow, contextUsed: stream.contextUsed });
+      if (codebuddyUsage?.usage) {
+        if (codebuddyUsage.usage.credit > 0) usage.credit = codebuddyUsage.usage.credit;
+        if (codebuddyUsage.usage.thinkingTokens > 0) usage.thinkingTokens = codebuddyUsage.usage.thinkingTokens;
+      }
+      const stopReason = String(result?.stopReason || result?.stop_reason || "").toLowerCase();
+      const interrupted = turn.cancelled || /^(cancelled|canceled|interrupted)$/.test(stopReason);
+      const upstreamCancelled = !turn.cancelled && /^(cancelled|canceled|interrupted)$/.test(stopReason);
+      const exitPlanTriggered = upstreamCancelled && (actions.some((a) => String(a).includes("ExitPlanMode")) ||
+        (state.oraclePermissionAudit || []).filter((e) => e.sessionId === sessionId)
+          .some((e) => !e.allowed && String(e.tool || e.title || e.toolCall?.title || "").includes("ExitPlanMode")));
+      const text = (stream.finalText || stream.text).trim();
+      if (!interrupted && !text && !actions.length) {
+        // #45 fix-1: the original [EMPTY_TURN] semantics are restored. An empty turn is NOT
+        // force-classified as a rate limit; only an explicit upstream quota fact reaches the
+        // rate_limit path through the existing classification.
+        const refusal=emptyTurnError(this.id,stopReason,state.stderrRing.join("\n"));
+        // Only a structured, empty ACP quota refusal, never a transcript, can
+        // attest that a just-created session performed no work.
+        if (!reused && /^(quota_exceeded|insufficient_balance|rate_limit_exceeded)$/.test(stopReason) &&
+            !(state.oraclePermissionAudit || []).some(entry=>entry.sessionId===sessionId)) refusal.emptyQuotaRefusal=true;
+        throw refusal;
+      }
+      // A CLI may answer a blocked turn with a plain-text quota notice instead of an error.
+      // Delivering that notice as a result hides an exhausted account, so it is raised as a
+      // quota failure and travels the normal cooldown + account fallback path. A turn that used
+      // tools may legitimately quote the notice (translation/restatement), so it never matches.
+      const quotaNotice = interrupted ? null : detectEngineQuotaNotice(this.id, text, { hasToolActions: actions.length > 0 });
+      if (quotaNotice) throw quotaNotice;
+      if (!interrupted && onAfterglow) bindAfterglow(state, sessionId, onAfterglow, result?.turnId);
+      const quotaUsage = quotaCollector.usage();
       return {
         sessionId, turnId: "", reused, resumedFromDisk,
-        resolvedModel: model?.modelName || `${this.id}:default`,
-        appliedEffort: effort,
-        text: text.trim() || "(no response text)",
-        stopReason: stopReason || undefined,
+        resolvedModel: reasoning.resolvedModel || model?.modelName || "",
+        appliedEffort,
+        text, interrupted,
+        ...(upstreamCancelled ? {
+          upstreamCancelled: true,
+          stopReason: exitPlanTriggered ? "upstream_cancelled_exit_plan" : (stopReason || "cancelled"),
+          interruptReason: exitPlanTriggered
+            ? `[${this.id}] Upstream CLI cancelled after ExitPlanMode was blocked in read-only mode`
+            : `[${this.id}] Upstream CLI cancelled the turn (stopReason=${stopReason})`,
+        } : { stopReason: stopReason || undefined }),
         truncated: ["max_tokens", "max-tokens", "length"].includes(stopReason),
         usage,
+        ...(quotaUsage ? { quotaUsage } : {}),
         usageProvenance: {
-          source: result?.usage ? "rpc" : rawUsage ? "notifications" : "none",
+          source: result?.usage ? "rpc" : codebuddyUsage?.usage ? "session-cache" : stream.rawUsage ? "notifications" : "none",
           scope: "turn",
           ...(usage.cacheReported ? {} : { skipReason: "cache-not-reported-by-upstream" }),
         },
         actions, elapsedMs: Date.now() - startedAt,
+        ...(state.oraclePermissionAudit?.length && {
+          permissionAudit: state.oraclePermissionAudit
+            .filter((entry) => entry.sessionId === sessionId)
+            .slice(-20),
+        }),
       };
     } catch (err) {
+      if (turn.cancelled && isUnsupportedReasoning(err)) {
+        return { sessionId, interrupted: true, usage: normalizeAcpUsage(null), text: "" };
+      }
+      if (actions.length > 0) {
+        reasoning.toolExecuted = true;
+        try { err.acpToolsExecuted = true; } catch {}
+      }
       throw markRateLimitError(err, state.stderrRing.join("\n"));
     } finally {
       clearTimeout(idleTimer);
       clearTimeout(absoluteTimer);
       state.listeners.delete(sessionId);
+      if (!promptStarted) finishCancel();
+      const teardown = turn.stopping && await turn.stopping;
+      state.turns.delete(sessionId);
       this.busy.delete(sessionId);
+      finishCancel();
+      if (teardown?.verified === false) {
+        throw Object.assign(new Error("ACP process teardown could not be verified"), { guardHeld: true });
+      }
     }
   }
   invalidateModelsCache() {
     this.modelsFetchedAt = 0;
   }
   async listModels(force = false) {
-    const hasConcrete = this.latestModels.some((m) => m && !m.isDefault);
-    const ttl = hasConcrete ? MODELS_TTL_MS : MODELS_EMPTY_RETRY_MS;
-    if (!force && this.modelsFetchedAt > 0 && Date.now() - this.modelsFetchedAt < ttl) return this.latestModels;
-    if (this.modelsPromise) return this.modelsPromise;
-    this.modelsPromise = (async () => {
-      const label = this.descriptor.labelEn || this.descriptor.labelZh || this.id;
-      const fallback = {
-        id: `cli:${this.id}:default`, modelName: "", displayName: `${label} (Default)`,
-        displayNameZh: `${this.descriptor.labelZh || label}（默认）`, isDefault: true, engine: this.id,
-      };
-      try {
-        const existing = this.#anyLiveClient();
-        const state = await Promise.race([
-          existing ? Promise.resolve(existing) : this.#ensureClient(process.cwd()),
-          new Promise((resolve) => setTimeout(() => resolve(null), MODELS_TIMEOUT_MS).unref?.()),
-        ]);
-        if (!state) throw new Error(`[${this.id}] model discovery timed out`);
-        state.lastConfigOptions = null;
-        const created = await state.request("session/new", { cwd: state.cwd || process.cwd(), mcpServers: [] }, MODELS_TIMEOUT_MS);
-        let rawModels = collectAcpModelOptions(created);
-        if (!rawModels.length) {
-          if (!Array.isArray(state.lastConfigOptions)) {
-            await new Promise((r) => setTimeout(r, 350));
-          }
-          if (Array.isArray(state.lastConfigOptions)) {
-            rawModels = collectAcpModelOptions(state.lastConfigOptions);
-          }
-        }
-        const discovered = rawModels.map((model) => ({
-          id: `cli:${this.id}:${model.value}`, modelName: model.value,
-          displayName: model.name || model.value, displayNameZh: model.name || model.value,
-          ...(model.description ? { description: model.description } : {}),
-          isDefault: false, engine: this.id,
-        }));
-        this.latestModels = [fallback, ...discovered];
-      } catch {
-        this.latestModels = this.latestModels.length > 0 ? this.latestModels : [fallback];
-      } finally {
-        this.modelsFetchedAt = Date.now();
-        this.modelsPromise = null;
-      }
-      return this.latestModels;
-    })();
-    return this.modelsPromise;
+    return listAcpModels(this, {
+      anyLiveClient: () => this.#anyLiveClient(),
+      ensureClient: (cwd) => this.#ensureClient(cwd),
+    }, force);
   }
   async interruptTurn(sessionId) {
     if (!sessionId) return false;
     const state = this.#clientForSession(sessionId);
-    if (!state || !this.busy.has(sessionId)) { this.pendingCancels.add(sessionId); return false; }
+    if (!state || !this.busy.has(sessionId)) return false;
+    const turn = state.turns.get(sessionId);
+    if (!turn) return false;
+    turn.cancelled = true;
+    turn.stopping ??= this.#cancelTurn(state, sessionId, turn);
+    return turn.stopping;
+  }
+
+  async #cancelTurn(state, sessionId, turn) {
     try {
       state.sendRaw({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
-      return true;
-    } catch { return false; }
+    } catch {}
+    let timer;
+    let forcing = false;
+    try {
+      return await new Promise((resolve) => {
+        turn.done.then(() => { if (!forcing) resolve(true); });
+        timer = setTimeout(() => {
+          forcing = true;
+          resolve(closeAcpClient(state, { force: true }));
+        }, this.cancelMs);
+        timer.unref();
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  releaseCwd(cwd) {
+    const { key } = normalizeCwd(cwd);
+    return releaseAcpClients([...this.clients.values()].filter((state) => state.cwdKey === key));
   }
 
   async healthCheck() {
-    const startedAt = Date.now();
-    let proc = null, timer = null;
-    try {
-      const bin = this.#resolveBinary();
-      const launched = launchForShell(bin.command, this.descriptor.args || [], bin.useShell);
-      proc = spawn(launched.command, launched.args, {
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        ...(launched.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        env: await buildAcpEnv(this.id),
-      });
-      const agentInfo = await new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`[${this.id}] ACP initialize timeout`)), HEALTH_TIMEOUT_MS);
-        timer.unref?.();
-        proc.on("error", reject);
-        proc.on("exit", () => reject(new Error(`[${this.id}] ACP process exited during initialize`)));
-        readline.createInterface({ input: proc.stdout }).on("line", (line) => {
-          let msg;
-          try { msg = JSON.parse(String(line || "").trim()); } catch { return; }
-          if (msg.id !== 1) return;
-          if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-          else resolve(msg.result?.agentInfo || null);
-        });
-        proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "agent-relay", version: "1.0.0" } } })}\n`);
-      });
-      return { ok: true, latencyMs: Date.now() - startedAt, agentInfo };
-    } catch (err) {
-      return { ok: false, latencyMs: Date.now() - startedAt, agentInfo: null, error: err?.message || String(err) };
-    } finally {
-      if (timer) clearTimeout(timer);
-      if (proc) await safeKill(proc).catch(() => {});
-    }
+    return runAcpHealthCheck(this);
   }
 
   async shutdown() {
-    const states = [...this.clients.values()];
-    this.clients.clear();
+    this.shuttingDown = true;
+    const connecting = [...this.connecting.values()];
+    const clients = [...this.clients];
+    const stops = await Promise.all(clients.map(([, state]) => closeAcpClient(state)));
+    await Promise.allSettled(connecting);
     this.connecting.clear();
     this.sessions.clear();
     this.busy.clear();
-    for (const state of states) {
-      if (state.proc) await safeKill(state.proc).catch(() => {});
+    stops.push(...await Promise.all([...this.clients.values()].map((state) => closeAcpClient(state))));
+    const verified = stops.every((result) => result.verified);
+    if (verified) {
+      for (const [key, state] of clients) {
+        if (this.clients.get(key) === state) this.clients.delete(key);
+      }
     }
+    this.shuttingDown = false;
+    return {
+      exited: stops.every((result) => result.exited),
+      verified,
+      unverifiedPids: [...new Set(stops.filter((result) => !result.verified && result.pid).map((result) => result.pid))],
+    };
   }
 }

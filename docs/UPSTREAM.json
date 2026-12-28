@@ -1,0 +1,77 @@
+{
+  "sources": [
+    {
+      "id": "codexbar-quotas",
+      "upstream_repo": "https://github.com/steipete/CodexBar",
+      "branch": "main",
+      "synced_commit": "a26ca57b518667a659d69524c473af2735069612",
+      "synced_at": "2026-12-07",
+      "version": "0.85.1",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 Peter Steinberger",
+      "watch_paths": [
+        "Sources/CodexBarCore/Providers/Kiro/KiroUsageLimitsAPI.swift",
+        "Sources/CodexBarCore/Providers/Kimi/KimiSettingsReader.swift",
+        "Sources/CodexBarCore/Providers/Kimi/KimiUsageFetcher.swift",
+        "Sources/CodexBarCore/Resources/Plugins/mimo.ts"
+      ],
+      "local_paths": [
+        "src/core/quotas/providers/kiro.mjs",
+        "src/core/quotas/providers/kimi-mimo.mjs"
+      ],
+      "notes": "Consulted for credential formats and parsing. The Kiro endpoint follows the A.stand CLI probe contract.",
+      "license_text": "MIT License\n\nCopyright (c) 2026 Peter Steinberger\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE."
+    },
+    {
+      "id": "magpie-plugin-runtime",
+      "upstream_repo": "https://github.com/yetone/magpie",
+      "branch": "main",
+      "synced_commit": "d2648ef",
+      "synced_at": "2026-12-07",
+      "license": "MIT",
+      "watch_paths": ["docs/subsystems/plugin-runtime.md"],
+      "local_paths": ["src/core/plugins/", "src/core/quotas/plugin-bridge.mjs"],
+      "notes": "Architecture reference only. The daemon, worker protocol and persistence are A.stand implementations."
+    },
+    {
+      "id": "magpie-community-quota-plugins",
+      "upstream_repo": "https://github.com/magpie-community/plugins",
+      "branch": "main",
+      "synced_commit": "17e98c9f046553f259030a6d247bb3520997bae3",
+      "synced_at": "2026-12-07",
+      "license": "MIT",
+      "watch_paths": [
+        "packages/workbuddy/index.mjs",
+        "packages/qoder/index.mjs",
+        "packages/codearts/index.mjs",
+        "packages/codearts/LICENSE",
+        "LICENSE"
+      ],
+      "local_paths": ["plugins/workbuddy-quota/", "plugins/qoder-quota/", "plugins/codearts-quota/"],
+      "notes": "Read-only quota and authentication adaptations. Original MIT notices accompany the reference packages. WorkBuddy CN keeps copilot.tencent.com as an auth fallback but reads its resource summary from www.workbuddy.cn; Qoder global prefers openapi.qoder.com with openapi.qoder.sh retained as a fallback while China stays on openapi.qoder.com.cn."
+    },
+    {
+      "id": "magpie-community-doubao-web-quota",
+      "upstream_repo": "https://github.com/magpie-community/plugins",
+      "branch": "main",
+      "synced_commit": "17e98c9f046553f259030a6d247bb3520997bae3",
+      "synced_at": "2026-12-10",
+      "license": "MIT",
+      "watch_paths": ["packages/doubao-work/doubao.mjs"],
+      "local_paths": ["src/core/quotas/providers/doubao.mjs"],
+      "notes": "The Doubao CLI session is read from the uid-scoped db_storage.json under %LOCALAPPDATA%\\doubao_cli\\doubao-cli-pc-login and used only for the app's own read-only allowance endpoint POST /alice/commerce/sale/subscription/quota/summary/. Cookie values stay in memory, are never logged or returned, and the original desktop files are never modified."
+    },
+    {
+      "id": "dsh-connect-minimaxcode-credits",
+      "upstream_repo": "https://github.com/JeffTsuiCUG/dsh-connect-minimaxcode",
+      "branch": "main",
+      "synced_commit": "eb84694bd98342d1fcdab5888882fe933ac0e2f6",
+      "synced_at": "2026-12-12",
+      "version": "0.12.1",
+      "license": "MIT",
+      "watch_paths": ["src/credits.ts", "tests/credits.spec.ts", "LICENSE"],
+      "local_paths": ["plugins/minimax-credits/", "scripts/test-quotas-minimax-credits.mjs"],
+      "notes": "Reference for read-only credit balance and expiry parsing. The bundled MIT notice accompanies the plugin. Expiry details currently cover the first page. International endpoints are source-verified and still pending a live check."
+    }
+  ]
+}

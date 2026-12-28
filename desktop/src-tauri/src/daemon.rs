@@ -1,20 +1,13 @@
 //! Daemon supervisor for the A.stand desktop shell.
 //!
-//! Responsibilities:
-//!   1. Locate `daemon.mjs` (portable layout, resources dir, repo `dist/`, env override).
-//!   2. Locate `node` (`ASTAND_NODE_BIN`, `node` on PATH, then the standard Windows install).
-//!   3. Spawn `node daemon.mjs --print-ready [--desktop-html <path>]` with piped stdio and
-//!      `CREATE_NO_WINDOW`, so nothing flashes on screen.
-//!   4. Wait (max 15s) for the `ASTAND_DAEMON_READY {json}` handshake while background
-//!      threads keep draining both pipes.
-//!   5. Hand the ready payload to the tray + window, and keep the `Child` owned so an
-//!      explicit quit can stop only the daemon *we* spawned.
+//! Resolve the daemon and Node runtime, read the readiness handshake, and own
+//! the child through shutdown while the tray and webview use its connection info.
+//! Process/path primitives live in `daemon_proc.rs`, the Job Object in `daemon_proc/job.rs`.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -23,15 +16,20 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
+use crate::daemon_proc::{
+    candidate_scripts, drain_stderr, exe_dir, install_kind, spawn_node, stderr_snapshot,
+    OwnedDaemon, Ownership, ReadyOwner,
+};
 use crate::tray;
 use crate::window;
+
+#[cfg(windows)]
+pub use crate::daemon_proc::CREATE_NO_WINDOW;
 
 /// Maximum time the daemon may take to print its readiness handshake.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const READY_PREFIX: &str = "ASTAND_DAEMON_READY ";
-const STDERR_TAIL_LINES: usize = 24;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Payload printed by `daemon.mjs --print-ready` on stdout.
 #[derive(Clone, Debug, Deserialize)]
@@ -46,36 +44,91 @@ pub struct DaemonInfo {
 
 impl DaemonInfo {
     pub fn console_url(&self) -> String {
-        format!("http://{}:{}/?uiToken={}", self.host, self.port, self.ui_token)
+        format!(
+            "http://{}:{}/?uiToken={}",
+            self.host,
+            self.port,
+            percent_encode_token(&self.ui_token)
+        )
     }
 
     pub fn gateway_label(&self) -> String {
         format!("{}:{}", self.host, self.port)
     }
+
+    /// Compact tray flyout entry point. The frontend reads `view` + `uiToken` from the query.
+    pub fn popover_url(&self) -> String {
+        format!(
+            "http://{}:{}/?view=tray-popover&uiToken={}",
+            self.host,
+            self.port,
+            percent_encode_token(&self.ui_token)
+        )
+    }
+}
+
+/// Percent-encode the token for query embedding. Real daemon tokens are hex (untouched
+/// by this pass), but a handshake token carrying `+`, `/` or `=` must not corrupt the
+/// query or be misread by `URLSearchParams`; decoding on the far side restores it.
+/// The token itself is never logged — only URLs handed to our own webview.
+fn percent_encode_token(token: &str) -> String {
+    let mut encoded = String::with_capacity(token.len());
+    for byte in token.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 /// Managed state shared by the supervisor thread, the tray menu and the exit hook.
 #[derive(Default)]
 pub struct DaemonState {
     pub info: Mutex<Option<DaemonInfo>>,
-    pub child: Mutex<Option<Child>>,
+    pub(crate) child: Mutex<Option<OwnedDaemon>>,
+    /// Whether the serving daemon is our Job-managed child or a reused external one.
+    pub ownership: Mutex<Ownership>,
+    shutdown_requested: AtomicBool,
 }
 
 /// Terminate the daemon child we spawned, but never a pre-existing daemon:
-/// if the child already exited (single-instance reuse) `try_wait` returns `Some`.
+/// if the child already exited (single-instance reuse) `try_wait` returns `Some`,
+/// and only our own (now empty) Job is drained.
 pub fn kill_owned(state: &DaemonState) {
-    let mut guard = match state.child.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let Some(mut child) = guard.take() else {
-        return;
-    };
-    if let Ok(Some(_)) = child.try_wait() {
-        return;
+    state.shutdown_requested.store(true, Ordering::SeqCst);
+    let mut slot = state.child.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(mut daemon) = slot.take() {
+        if let Err(err) = daemon.stop() {
+            eprintln!("[a-stand] daemon shutdown failed: {err}");
+        }
+        // Dropping this handle also closes the kill-on-close Job. RunEvent::Exit
+        // must not repeat the drain or try to kill any reused external daemon.
     }
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+pub fn begin_shutdown(state: &DaemonState) -> bool {
+    !state.shutdown_requested.swap(true, Ordering::SeqCst)
+}
+
+#[cfg(windows)]
+pub fn abort_shutdown(state: &DaemonState) {
+    state.shutdown_requested.store(false, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+pub fn drain_for_update(state: &DaemonState) -> Result<(), String> {
+    let mut slot = state.child.lock().unwrap_or_else(|err| err.into_inner());
+    let daemon = slot.as_mut().ok_or("No owned daemon to drain")?;
+    let (status, forced) = daemon.stop().map_err(|err| err.to_string())?;
+    *slot = None;
+    if status.success() && !forced {
+        Ok(())
+    } else {
+        Err(format!("Daemon did not shut down cleanly ({status})"))
+    }
 }
 
 pub fn current_info(app: &AppHandle) -> Option<DaemonInfo> {
@@ -86,52 +139,139 @@ pub fn current_info(app: &AppHandle) -> Option<DaemonInfo> {
 
 /// Spawn the supervisor on a background thread so the window paints immediately.
 pub fn start_supervisor(app: AppHandle) {
-    thread::spawn(move || match boot() {
-        Ok((info, child)) => {
-            if let Some(state) = app.try_state::<DaemonState>() {
-                if let Ok(mut slot) = state.info.lock() {
-                    *slot = Some(info.clone());
-                }
-                if let Ok(mut slot) = state.child.lock() {
-                    *slot = Some(child);
-                }
-            }
-            tray::apply_ready(&app, &info);
-            eprintln!(
-                "[a-stand] daemon ready: gateway={} mcp={}",
-                info.gateway_label(),
-                info.mcp_url
-            );
-            window::navigate(&app, &info.console_url());
+    let desktop_version = app.package_info().version.to_string();
+    let resources = app.path().resource_dir().ok();
+    thread::spawn(move || {
+        let state = app.state::<DaemonState>();
+        let mut slot = state.child.lock().unwrap_or_else(|err| err.into_inner());
+        if state.shutdown_requested.load(Ordering::SeqCst) {
+            return;
         }
-        Err(reason) => {
-            let message = window::boot_failure_message(&reason);
-            eprintln!("[a-stand] {message}");
-            tray::apply_failed(&app);
-            window::show_error(&app, &message);
+        let result = boot(&desktop_version, resources.as_deref(), &state.shutdown_requested);
+        match result {
+            Ok(((info, mut daemon, ownership, stdout), install_kind)) => {
+                if state.shutdown_requested.load(Ordering::SeqCst) {
+                    if daemon.stop().is_err() {
+                        *slot = Some(daemon);
+                    }
+                    return;
+                }
+                *slot = Some(daemon);
+                *state.info.lock().unwrap_or_else(|err| err.into_inner()) = Some(info.clone());
+                *state.ownership.lock().unwrap_or_else(|err| err.into_inner()) = ownership.clone();
+                drop(slot);
+                if state.shutdown_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                tray::apply_ready(&app, &info);
+                eprintln!(
+                    "[a-stand] daemon ready: gateway={} mcp={} ownership={}",
+                    info.gateway_label(),
+                    info.mcp_url,
+                    ownership.label()
+                );
+                if !matches!(ownership, Ownership::Reused { .. }) {
+                    let watched = app.clone();
+                    thread::spawn(move || watch_owned(&watched.state::<DaemonState>()));
+                }
+                window::navigate(
+                    &app,
+                    &format!("{}&shellInstallKind={install_kind}", info.console_url()),
+                );
+                #[cfg(windows)]
+                crate::updater::listen(&app, stdout);
+                #[cfg(not(windows))]
+                drop(stdout);
+            }
+            Err(reason) => {
+                drop(slot);
+                if state.shutdown_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                let message = window::boot_failure_message(&reason);
+                eprintln!("[a-stand] {message}");
+                tray::apply_failed(&app);
+                window::show_error(&app, &message);
+            }
         }
     });
 }
 
+/// Watch our own daemon after READY. If it dies unexpectedly, terminate whatever its tree
+/// left in the Job and confirm `ActiveProcesses == 0` before the handle is released.
+fn watch_owned(state: &DaemonState) {
+    loop {
+        thread::sleep(WATCH_INTERVAL);
+        if state.shutdown_requested.load(Ordering::SeqCst) {
+            return;
+        }
+        // Never queue behind a shutdown or update drain that is holding the slot.
+        let Ok(mut slot) = state.child.try_lock() else {
+            continue;
+        };
+        let Some(daemon) = slot.as_mut() else { return };
+        let status = match daemon.child.try_wait() {
+            Ok(Some(status)) => status,
+            Ok(None) => continue,
+            Err(err) => {
+                eprintln!("[a-stand] 无法查询 daemon 状态：{err}");
+                return;
+            }
+        };
+        if state.shutdown_requested.load(Ordering::SeqCst) {
+            return;
+        }
+        match daemon.drain() {
+            Ok(left) => {
+                eprintln!("[a-stand] daemon 异常退出（{status}），Job 已清零（回收 {left} 个残留进程）");
+                *slot = None;
+            }
+            Err(err) => eprintln!("[a-stand] daemon 异常退出（{status}），Job 清理未确认：{err}"),
+        }
+        return;
+    }
+}
+
 /// Full boot sequence. `Err` carries a short technical reason for the error page.
-fn boot() -> Result<(DaemonInfo, Child), String> {
-    let script = find_daemon_script()
+type Boot = (DaemonInfo, OwnedDaemon, Ownership, mpsc::Receiver<String>);
+
+fn boot(
+    desktop_version: &str, resources: Option<&Path>, shutdown: &AtomicBool,
+) -> Result<(Boot, &'static str), String> {
+    let script = candidate_scripts(resources)
+        .into_iter()
+        .find(|path| path.is_file())
         .ok_or_else(|| "找不到 daemon.mjs（可设置 ASTAND_DAEMON_SCRIPT 指向它）".to_string())?;
     let desktop_html = script
         .parent()
         .map(|dir| dir.join("desktop.html"))
         .filter(|path| path.is_file());
-    let child = spawn_node(&script, desktop_html.as_deref())?;
-    wait_for_ready(child)
+    let install_kind = install_kind(exe_dir().as_deref(), &script);
+    let resources = resources.filter(|dir| script.starts_with(dir.join("resources")));
+    let child = spawn_node(
+        &script,
+        desktop_html.as_deref(),
+        desktop_version,
+        resources,
+        install_kind,
+    )?;
+    // Enroll in the Job before the daemon is allowed to spawn anything.
+    Ok((wait_for_ready(OwnedDaemon::adopt(child), shutdown)?, install_kind))
 }
 
-fn wait_for_ready(mut child: Child) -> Result<(DaemonInfo, Child), String> {
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
+fn parse_ready(payload: &str) -> Result<(DaemonInfo, ReadyOwner), serde_json::Error> {
+    let info = serde_json::from_str::<DaemonInfo>(payload)?;
+    let owner = serde_json::from_str::<ReadyOwner>(payload)?;
+    Ok((info, owner))
+}
+
+fn wait_for_ready(mut daemon: OwnedDaemon, shutdown: &AtomicBool) -> Result<Boot, String> {
+    let Some(stdout) = daemon.child.stdout.take() else {
+        let _ = daemon.force();
         return Err("无法接管 daemon 的 stdout 管道".to_string());
     };
     let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
-    if let Some(stderr) = child.stderr.take() {
+    if let Some(stderr) = daemon.child.stderr.take() {
         let tail = Arc::clone(&stderr_tail);
         thread::spawn(move || drain_stderr(stderr, tail));
     }
@@ -147,38 +287,47 @@ fn wait_for_ready(mut child: Child) -> Result<(DaemonInfo, Child), String> {
 
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            if let Err(err) = daemon.stop() {
+                eprintln!("[a-stand] cancelled daemon startup drain failed: {err}");
+            }
+            return Err("daemon startup cancelled during quit".into());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        match rx.recv_timeout(remaining) {
+        match rx.recv_timeout(remaining.min(Duration::from_millis(80))) {
             Ok(line) => {
                 let Some(payload) = line.strip_prefix(READY_PREFIX) else {
                     continue;
                 };
-                return match serde_json::from_str::<DaemonInfo>(payload.trim()) {
-                    Ok(info) => Ok((info, child)),
+                return match parse_ready(payload.trim()) {
+                    Ok((info, owner)) => {
+                        let ownership = daemon.ownership(&owner);
+                        Ok((info, daemon, ownership, rx))
+                    }
                     Err(err) => {
-                        let _ = child.kill();
+                        let _ = daemon.force();
                         Err(format!("ASTAND_DAEMON_READY 负载解析失败：{err}"))
                     }
                 };
             }
-            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
                 // The stdout pipe closed: the child is exiting, but Windows may not have
                 // published the exit status yet, so give `try_wait` a short grace window.
+                // The status text also drains the Job of anything the daemon left behind.
                 let detail = stderr_snapshot(&stderr_tail);
                 return Err(format!(
                     "daemon 在就绪前退出（{}）{detail}",
-                    exit_status_text(&mut child)
+                    daemon.exit_status_text()
                 ));
             }
         }
     }
 
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = daemon.force();
     let detail = stderr_snapshot(&stderr_tail);
     Err(format!(
         "daemon 在 {} 秒内未输出 ASTAND_DAEMON_READY{detail}",
@@ -186,121 +335,97 @@ fn wait_for_ready(mut child: Child) -> Result<(DaemonInfo, Child), String> {
     ))
 }
 
-/// Poll for the child's exit status for up to ~1.2s, then reap it.
-/// Windows often reports "still running" for a moment after the stdout pipe closes.
-fn exit_status_text(child: &mut Child) -> String {
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return format!("退出码 {status}").replace("exit code: ", ""),
-            Ok(None) if Instant::now() >= deadline => break,
-            Ok(None) => thread::sleep(Duration::from_millis(40)),
-            Err(err) => return format!("无法读取退出码：{err}"),
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    "已终止".to_string()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn drain_stderr(stderr: impl std::io::Read + Send + 'static, tail: Arc<Mutex<VecDeque<String>>>) {
-    for line in BufReader::new(stderr).lines() {
-        let Ok(line) = line else { break };
-        let trimmed = line.trim_end().to_string();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(mut buffer) = tail.lock() {
-            if buffer.len() >= STDERR_TAIL_LINES {
-                buffer.pop_front();
-            }
-            buffer.push_back(trimmed);
-        }
-    }
-}
+    #[cfg(windows)]
+    #[test]
+    fn update_drain_rejects_a_daemon_that_exits_nonzero_after_eof() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
 
-fn stderr_snapshot(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
-    let Ok(buffer) = tail.lock() else {
-        return String::new();
-    };
-    if buffer.is_empty() {
-        return String::new();
+        let child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[void][Console]::In.ReadToEnd(); exit 1",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let state = DaemonState {
+            child: Mutex::new(Some(OwnedDaemon::unmanaged(child))),
+            ..Default::default()
+        };
+        let error = drain_for_update(&state).unwrap_err();
+        assert!(error.contains("Daemon did not shut down cleanly"));
+        assert!(state.child.lock().unwrap().is_none());
     }
-    let joined = buffer.iter().cloned().collect::<Vec<_>>().join("\n");
-    format!("\n--- daemon stderr ---\n{joined}")
-}
 
-fn spawn_node(script: &Path, desktop_html: Option<&Path>) -> Result<Child, String> {
-    let mut errors: Vec<String> = Vec::new();
-    for node in node_candidates() {
-        let mut command = Command::new(&node);
-        command
-            .arg(script)
-            .arg("--print-ready")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(html) = desktop_html {
-            command.arg("--desktop-html").arg(html);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        match command.spawn() {
-            Ok(child) => return Ok(child),
-            Err(err) => errors.push(format!("{}：{err}", node.to_string_lossy())),
-        }
+    #[test]
+    fn kill_owned_on_an_empty_state_only_latches_shutdown() {
+        let state = DaemonState::default();
+        assert!(begin_shutdown(&state));
+        assert!(!begin_shutdown(&state), "shutdown latch must be single-shot");
+        kill_owned(&state);
+        assert!(state.child.lock().unwrap().is_none());
+        assert_eq!(*state.ownership.lock().unwrap(), Ownership::Pending);
     }
-    Err(format!("无法启动 node（{}）", errors.join("；")))
-}
 
-fn node_candidates() -> Vec<OsString> {
-    let mut candidates: Vec<OsString> = Vec::new();
-    if let Some(explicit) = env_non_empty("ASTAND_NODE_BIN") {
-        candidates.push(OsString::from(explicit));
+    #[test]
+    fn ready_payload_carries_ownership_alongside_connection_info() {
+        let (info, owner) = parse_ready(
+            r#"{"host":"127.0.0.1","port":3426,"uiToken":"t","mcpUrl":"u","pid":99,"reused":true}"#,
+        )
+        .unwrap();
+        assert_eq!(info.port, 3426);
+        assert_eq!(owner.pid, Some(99));
+        assert!(owner.reused);
+        assert_eq!(
+            Ownership::classify(5, &owner, None),
+            Ownership::Reused { pid: Some(99) }
+        );
     }
-    candidates.push(OsString::from("node"));
-    let fallback = Path::new(r"C:\Program Files\nodejs\node.exe");
-    if fallback.is_file() {
-        candidates.push(fallback.as_os_str().to_os_string());
-    }
-    candidates
-}
 
-fn find_daemon_script() -> Option<PathBuf> {
-    candidate_scripts().into_iter().find(|path| path.is_file())
-}
-
-fn candidate_scripts() -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(explicit) = env_non_empty("ASTAND_DAEMON_SCRIPT") {
-        candidates.push(PathBuf::from(explicit));
+    #[test]
+    fn console_url_and_gateway_label_derive_from_the_handshake() {
+        let info = DaemonInfo {
+            host: "127.0.0.1".into(),
+            port: 3426,
+            ui_token: "abc".into(),
+            mcp_url: "http://127.0.0.1:3426/mcp".into(),
+        };
+        assert_eq!(info.console_url(), "http://127.0.0.1:3426/?uiToken=abc");
+        assert_eq!(info.gateway_label(), "127.0.0.1:3426");
+        assert_eq!(
+            info.popover_url(),
+            "http://127.0.0.1:3426/?view=tray-popover&uiToken=abc"
+        );
     }
-    if let Some(exe_dir) = exe_dir() {
-        candidates.push(exe_dir.join("daemon.mjs"));
-        candidates.push(exe_dir.join("resources").join("daemon.mjs"));
-        // Running straight out of `desktop/src-tauri/target/release/a-stand.exe`.
-        for up in ["../../..", "../../../.."] {
-            candidates.push(exe_dir.join(up).join("dist").join("daemon.mjs"));
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("dist").join("daemon.mjs"));
-    }
-    candidates
-}
 
-fn exe_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-}
-
-fn env_non_empty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    #[test]
+    fn token_is_percent_encoded_in_urls_without_touching_hex_tokens() {
+        // #42b — a token carrying query-significant bytes must survive the round trip
+        // through URLSearchParams / query_pairs decoding exactly, never split the query.
+        let info = DaemonInfo {
+            host: "127.0.0.1".into(),
+            port: 3426,
+            ui_token: "a+b/c=d e".into(),
+            mcp_url: "http://127.0.0.1:3426/mcp".into(),
+        };
+        assert_eq!(
+            info.console_url(),
+            "http://127.0.0.1:3426/?uiToken=a%2Bb%2Fc%3Dd%20e"
+        );
+        let parsed = tauri::Url::parse(&info.popover_url()).unwrap();
+        let decoded = parsed
+            .query_pairs()
+            .find(|(key, _)| key == "uiToken")
+            .map(|(_, value)| value.into_owned())
+            .unwrap();
+        assert_eq!(decoded, "a+b/c=d e");
+    }
 }

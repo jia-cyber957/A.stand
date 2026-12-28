@@ -1,410 +1,106 @@
-# A.stand Architecture
+# A.stand v2 前后端架构与平级模块地图（权威地图）
 
-This document describes how A.stand is built: the moving parts, why they are separated the way they are, how data and processes flow between them, and the rules each layer must uphold. It is the canonical reference for contributors and for AI agents that need to extend or debug the system.
+账号行（#62）：`queue-key.mjs` 只处理可序列化的行键与公共展示去重，`queue-accounts.mjs` 负责旧记录解析、区域和当前角色预留集。UI/MCP 原样传队列键；模型目录与引擎拿基础模型 ID，配额、冷却、续接以计费槽位区分。会话归属绑定实际账号，队列展示只看选择，不受运行中替补影响。多条同模型行时，无账号的裸模型 ID 不可任意猜一个。
 
-- [1. What A.stand Is](#1-what-astand-is)
-- [2. High-Level Architecture](#2-high-level-architecture)
-- [3. Repository Layout](#3-repository-layout)
-- [4. Request Lifecycle](#4-request-lifecycle)
-- [5. Engine Adapters](#5-engine-adapters)
-- [6. Sessions, Jobs & Prompt Cache](#6-sessions-jobs--prompt-cache)
-- [7. Async Doorbell & Stall Gatekeeper](#7-async-doorbell--stall-gatekeeper)
-- [8. Data & Secrets Model](#8-data--secrets-model)
-- [9. Sandbox & Safety Boundaries](#9-sandbox--safety-boundaries)
-- [10. Git Worktree Isolation](#10-git-worktree-isolation)
-- [11. Build, Install & Test](#11-build-install--test)
-- [12. Extending A.stand](#12-extending-astand)
+> 本文件锁定 **A.stand v2** 的前后端平级模块骨架、职责边界与扩展位。所有后续开发严格遵守**「平级排开不套娃、各模块守好职责不循环引用、全仓正式源码与样式文件遵循两档行数门禁（`guard_common.py` 默认 `>500` 行温和提醒不阻塞、`>800` 行硬阻塞，严禁为凑行数硬切碎片）」**原则。
 
 ---
 
-## 1. What A.stand Is
+## 2026-12-13 · 角色与队列增量
 
-A.stand is an **MCP server packaged as an Antigravity plugin** that brokers work between three parties:
+- 渠道目录 → core/store/routing-policy.mjs：保底槽只存渠道模型 ID；手选挂载用 via:引擎:渠道模型ID。运行时按当前渠道重新解析，失效或被禁用则拒绝。收回、删除和历史队列的订阅身份互相隔离。
+- core/orchestrator/dispatch.mjs、ask-turn.mjs → api-fallback.mjs：先做原有队列准入、账号及冷却判定。只有明确的限额或执行前限流才可使用预选 API，触发前重核渠道和策略。保留原任务、工作区、只读限制，记录 fallbackChain 和实际渠道；不会静默重放已执行的任务。
+- engines/gateway/{mount,local,translate,streams}.mjs：每次手选挂载使用独立 CLI 进程、随机回环端口和短期令牌。OpenAI Chat/Responses、Anthropic Messages、Gemini generateContent 作为入站格式，出站要求 OpenAI Chat Completions 兼容渠道。覆盖文本、函数调用/结果、流式事件、错误脱敏；不承诺图片、任意服务端专属工具、缓存或多媒体无损转换。
+- core/orchestrator/strategy-sync.mjs → daemon/mcp-tools/ask.mjs：新策略包含临时偏好和保底档位。原生审查和转发审查均核对版本；余额刷新不递增策略版本。
+- desktop-ui/pages/roles 直接复用现有模型选择器；core/quotas/projection.mjs 汇合主窗与托盘，同账号同区域同读数，托盘再按在队身份去重取前四。
 
-| Party | Responsibility | Typical cost profile |
-| :--- | :--- | :--- |
-| **Lead Agent** (e.g. Antigravity) | Architecture, task decomposition, final verification, user conversation | Expensive in tokens and attention; must stay clean |
-| **`Oracle`** (`白泽` in Chinese UI copy) | Read-only advisor: codebase research, architecture trade-offs, debugging hypotheses, independent code review | Cheapest when run in parallel on long-context models |
-| **`Hephaestus`** (`祝融` in Chinese UI copy) | Workspace-write engineer: multi-file implementation, refactors, test-fix loops | Coder-grade model quality required |
-
-The central design goal: **keep the Lead Agent's context small and coherent**. A subagent may read dozens of files and accumulate 200K+ tokens of tool output, but the Lead Agent only ever receives a concise final report (capped inline; the full transcript is always persisted to `outputs/<jobId>.txt`).
-
-The second design goal: **zero mutation**. A.stand must never alter the configuration or state of the external CLIs it drives. See [§9](#9-sandbox--safety-boundaries).
-
----
-
-## 2. High-Level Architecture
+## 1. 整体架构（三端解耦 · 回环常驻）
 
 ```text
-┌──────────────────────────────────────────────────────────────┐
-│                Antigravity Lead Agent (host model)           │
-│  tools: agent_relay_ask / _poll / _review / _session / _cfg  │
-└───────────────────────────────┬──────────────────────────────┘
-                                │ MCP (stdio JSON-RPC)
-┌───────────────────────────────▼──────────────────────────────┐
-│                    A.stand MCP server (dist/server.mjs)      │
-│                                                              │
-│  ┌────────────────────┐   ┌───────────────────────────────┐  │
-│  │ Side-panel console │   │ Core broker                   │  │
-│  │ (console.html +    │   │  · hard switch / admission    │  │
-│  │  app.js snapshot)  │   │  · priority queues & cooldown │  │
-│  │ Team · Models ·    │   │  · sessions & job lifecycle   │  │
-│  │ Cache · Settings   │   │  · doorbell + gatekeeper      │  │
-│  └────────────────────┘   │  · crash recovery             │  │
-│                           └───────────────┬───────────────┘  │
-│  ┌────────────────────────────────────────▼───────────────┐  │
-│  │ Engine adapters (one file per engine)                  │  │
-│  │  codex.mjs │ acp.mjs │ claude-code.mjs │ antigravity.mjs│ │
-│  └──────┬─────────┬──────────────┬──────────────┬─────────┘  │
-└─────────┼─────────┼──────────────┼──────────────┼────────────┘
-          │         │              │              │
-   codex app-server │  dsh --profile acp   claude -p     agy -p
-       (JSON-RPC)   │  (ACP over stdio)  (stream-json)  (headless)
-                    ▼
-        ~/.codex/config.toml  … read-only, never written by A.stand
+任意 MCP 宿主（Antigravity / Codex CLI / Claude Code / Cursor / WorkBuddy / VS Code ...）
+  │  Streamable HTTP: http://127.0.0.1:3426/mcp  （独立 Bearer Token）
+  │  或 stdio 桥接:   node dist/stdio-bridge.mjs --url ... --token ...
+  ▼
+桌面外壳（desktop/src-tauri/ · a-stand.exe，独立极薄一层）
+  ├── Windows 系统托盘常驻、WebView2 窗口承载、内置自动更新（updater.rs）
+  └── 托管本地 Node 守护进程（127.0.0.1:3426 · src/）
+        ├── 后端 8 块平级模块（大门接口 / 调度与会话 / 数据仓库 / 供应商多账号与额度 / 技能扩展 / 统计诊断 / 引擎适配 / 插件系统）
+        └── 前端 4 块平级区域（主壳 / 8 个平级页面 / 公共弹窗与组件 / 样式区）
 ```
 
-The plugin manifest (`plugin/plugin.json`) and MCP configuration (`plugin/mcp_config.json`) are portable: `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` are resolved by the host, so the same artifact installs into any Antigravity profile.
-
-### 2.1 MCP tool surface
-
-Only **five tools are visible to the host model**; everything else is UI-only (`visibility: ["app"]`) so it cannot consume the Lead Agent's context.
-
-| Tool | Purpose |
+### 1.1 上游 MCP 暴露面（现网 7 工具）
+| 工具 | 职责 |
 | :--- | :--- |
-| `agent_relay_ask` | Delegate a task to `oracle` (read-only, parallel slots) or `hephaestus` (workspace-write, write mutex or worktree). Honors master switch, concurrency cap, and priority fallback. |
-| `agent_relay_poll` | Inspect or wait on one (`jobId`) or many (`jobIds`) running jobs without interrupting them. |
-| `agent_relay_review` | Run an adversarial read-only review over uncommitted changes, a branch diff, a commit, or a custom scope. |
-| `agent_relay_session` | Read live status/limits (`action="status"`) or control a session (`compact`, `fork`, `steer`, `interrupt`, `reset`). |
-| `agent_relay_configure` | Codex-host only: read or patch settings when the interactive panel is unavailable. |
-
-The console itself is exposed as an MCP App resource plus the app-only `agent_relay_console` entrypoint (aux pane + global view).
-
----
-
-## 3. Repository Layout
-
-```text
-A.stand/
-├── plugin/
-│   ├── plugin.json                  # Antigravity plugin manifest
-│   ├── mcp_config.json              # Portable MCP stdio config (${PLUGIN_ROOT} / ${PLUGIN_DATA})
-│   ├── assets/logo.{svg,png}        # Plugin icon
-│   ├── rules/AGENTS.md              # Host-agnostic delegation gate (always loaded)
-│   └── skills/agent-relay/SKILL.md  # Detailed orchestration, doorbell & model-selection guide
-├── src/
-│   ├── server.mjs                   # MCP server: tool registration + app-only UI tools
-│   ├── core/
-│   │   ├── constants.mjs            # Provider presets, CLI engine metadata, role specs, defaults
-│   │   ├── paths.mjs                # CLI detection (codex, dsh, claude, agy), Node >= 24.9 check
-│   │   ├── store.mjs                # Atomic JSON persistence (settings, secrets, sessions, cooldowns)
-│   │   ├── orchestrator.mjs         # Job lifecycle, admission, sessions, gatekeeper, crash recovery
-│   │   ├── worktree.mjs             # Git detection + worktree create/finalize
-│   │   └── telemetry.mjs            # Usage normalization + Prompt Cache JSONL ledger
-│   ├── engines/
-│   │   ├── base.mjs                 # Shared role prompts, activity helpers, process utilities
-│   │   ├── codex.mjs                # Codex app-server adapter
-│   │   ├── acp.mjs                  # DeepSeek Harness / ACP adapter
-│   │   ├── claude-code.mjs          # Claude Code stream-json adapter
-│   │   └── antigravity.mjs          # Antigravity CLI (agy) adapter
-│   └── ui/
-│       ├── template.html            # Single-file strict-CSP shell
-│       ├── app.js                   # Side-panel console (Team, Models/Channels, Cache, Settings)
-│       └── styles.css               # Dark/light adaptive styling + timeline
-├── scripts/
-│   ├── build.mjs                    # esbuild bundle -> dist/server.mjs, dist/console.html, dist/wait-job.mjs
-│   ├── install-antigravity.mjs      # Build & deploy into the Antigravity plugins directory
-│   ├── uninstall-antigravity.mjs    # Clean plugin removal
-│   ├── check-contracts.mjs          # Local engine detection & Codex protocol contract check
-│   ├── wait-job.mjs                 # Zero-token, ~0% CPU background doorbell
-│   └── e2e-test.mjs                 # Full 9-section E2E suite (incl. strict-CSP headless browser check)
-├── docs/
-│   ├── ARCHITECTURE.md              # This document
-│   └── screenshots/                 # Console screenshots used by the READMEs
-├── .github/workflows/ci.yml         # Build + E2E on Node 24
-├── AGENT_INSTALL.md                 # Executable install/engine/model guide for AI agents
-├── README.md / README.zh-CN.md      # Human-facing docs (English / 中文)
-├── SECURITY.md                      # Security policy & private disclosure
-├── UPGRADING_ENGINES.md             # Adapting to upstream CLI changes
-├── llms.txt                         # Machine-readable project map for AI crawlers
-└── LICENSE                          # Apache License 2.0
-```
+| `agent_relay_ask` | 派发 `oracle`（审查）或 `hephaestus`（实现），均为可写互斥 / Git Worktree 并行任务；支持异步返回与门铃命令；含 `mode: "review"` 独立审查 |
+| `agent_relay_poll` | 单/批量轮询或阻塞等待运行中任务（`waitSec: 0` 非阻塞透视） |
+| `agent_relay_session` | `status` / `doctor` / `recover` / `ack` / `compact` / `fork` / `steer` / `interrupt` / `reset` |
+| `agent_relay_providers_and_queue` | 供应商额度与队列调度（受控管理） |
+| `agent_relay_pricing` | 模型单价与缓存倍率同步（受控管理） |
+| `agent_relay_extensions` | 技能与扩展管理（受控管理） |
+| `agent_relay_plugins` | 插件状态 / 测试 / 启停管理（受控管理） |
 
 ---
 
-## 4. Request Lifecycle
+## 2. 后端平级模块地图（桌面外壳 + 8 块平级模块）
 
-```text
-Lead Agent                         Orchestrator                      Engine adapter
-    │ agent_relay_ask(role, cwd, prompt, sessionId?, waitSec?, worktree?)
-    ├──────────────────────────────▶│
-    │                               │ 1. master switch gate (hard block if OFF)
-    │                               │ 2. resolve effective sandbox by role
-    │                               │ 3. admission: concurrency cap + write mutex / worktree
-    │                               │ 4. resolve model from the role's priority queue
-    │                               │ 5. open or resume session (sessionId semantics)
-    │                               ├───────────────────────────────▶│ spawn CLI / JSON-RPC session
-    │                               │◀──── activity / usage events ──┤
-    │                               │ 6. normalize usage -> telemetry.jsonl
-    │                               │ 7. persist events + status snapshot atomically
-    │◀── final report + sessionId ──┤ 8. finalize worktree, update job status
-```
+> 顶层保持现有目录与构建骨架不变，核心大文件已按以下 8 块平级职责组织为“薄入口 + 子目录模块”，遵循 **`>500` 行温和提醒 / `≤800` 行硬上限** 两档标准（数量固定为 8 块不无序膨胀，严禁为凑行数硬切碎片）。
 
-### 4.1 Admission rules
-
-1. **Master switch** — checked first, inside the MCP server. OFF ⇒ the call returns a blocked result and no external process is ever spawned.
-2. **Concurrency cap** — `maxConcurrency` (default 3, allowed range 1–6) bounds all running jobs across engines.
-3. **Role sandbox** — `oracle` is forced to `read-only`; `hephaestus` is `workspace-write` unless full access was explicitly enabled.
-4. **Writers** — a per-workspace (and per-repo) mutex serializes `hephaestus` jobs. With worktree parallelism enabled, a busy Git checkout admits an additional writer in an isolated worktree instead of queueing.
-5. **Priority queues** — each role has an ordered model list. A model in cooldown (e.g. Codex quota exhausted) is skipped and automatically restored when its window resets; if every model is exhausted the call returns a confirmation-required result instead of silently degrading.
-
-### 4.2 Blocking vs. async
-
-- `waitSec` omitted or `> 0` ⇒ blocking wait capped at 120 s per call with zero-token heartbeats; long jobs continue and are reported through non-interrupting check-ins (`silent_checkin`, `long_run_checkin`, `running_checkin`). A.stand never auto-kills a healthy job.
-- `waitSec: 0` ⇒ fire-and-return; parallel `oracle` slots are collected in a single `agent_relay_poll(jobIds=[...])`.
-- With **async background mode** enabled and `waitSec` omitted, the reply includes a ready-to-run doorbell command (see [§7](#7-async-doorbell--stall-gatekeeper)).
-
----
-
-## 5. Engine Adapters
-
-Every external harness lives behind **one adapter file**; the broker, UI, persistence, and telemetry layers are engine-agnostic. Upstream CLI changes therefore stay contained to a single file (see [UPGRADING_ENGINES.md](../UPGRADING_ENGINES.md)).
-
-| Engine | Adapter | Transport | Maturity |
+| 序号 | 平级模块 | 目录 / 落位 | 职责边界 |
 | :--- | :--- | :--- | :--- |
-| OpenAI Codex CLI | `src/engines/codex.mjs` | native `codex app-server` JSON-RPC over stdio | Full native support |
-| DeepSeek Harness (`dsh`) | `src/engines/acp.mjs` | Agent Client Protocol (`dsh --profile acp`) over stdio | Full native support |
-| Anthropic Claude Code | `src/engines/claude-code.mjs` | `claude -p --output-format stream-json --resume` | Standard support |
-| Google Antigravity CLI | `src/engines/antigravity.mjs` | `agy -p` headless one-shot | Experimental / basic |
+| 0 | **桌面外壳** | `desktop/src-tauri/src/{main,daemon,tray,updater}.rs` | 系统托盘常驻、守护进程拉起与优雅排空、窗口承载与内置更新（不放业务逻辑） |
+| 1 | **对外大门与接口** | `src/daemon/{index,http-server,mcp-factory}.mjs`、`src/daemon/routes/`、`src/bridge/stdio-bridge.mjs` | 回环 HTTP 服务、Host/Origin 校验、Bearer/UI Token 鉴权、SSE 实时推送、按业务拆分的 HTTP 路由与 stdio 传话桥 |
+| 2 | **任务调度与会话** | `src/core/orchestrator.mjs`（薄入口）+ `src/core/orchestrator/`、`src/core/{worktree,model-cooldown,gatekeeper}.mjs` | 总开关、并发准入、派单路由与智能选型、冷却与自动降级、会话隔离与崩溃恢复、Worktree 生命周期、异步余波接球与守门员 |
+| 3 | **数据与配置仓库** | `src/core/store.mjs`（薄入口）+ `src/core/store/`、`src/core/{clients,constants,paths}.mjs` | 配置、密钥（`secrets.json`）、上游注册、任务与会话记录的统一原子读写落盘（其他模块不直接私写磁盘状态） |
+| 4 | **供应商、多账号与额度** | `src/core/{cli-registry,cli-profiles,cli-login,cli-install,sqlite-snapshot}.mjs`、`src/core/quotas/`（`schema.mjs`、`registry.mjs`、`cache-store.mjs`、`scheduler.mjs`、`unified.mjs`、`plugin-bridge.mjs`、`providers/*.mjs`） | 21 个引擎（3 个特殊入口 + 18 个预设）（含 `agy`/`copilot`/`amp`/`grok`/`mimo`）、安装升级、登录流、多账号隔离与 L1→L7 脱敏卡片，以及 按账号身份接入的本体主动 / 被动额度 + 插件统一 `items[]` 汇聚接口、脱敏落盘缓存、双通道无感防封刷新调度与 WAL 零写盘快照（零改写外部原配置；MIT 复用登记 `docs/UPSTREAM.json`） |
+| 5 | **技能与扩展** | `src/core/extensions.mjs`（按需拆子目录） | 专职面向 **AI（白泽/祝融）** 下发的子 Agent Skills / MCP / 未来代码级工作流模板、统一内部托管目录与沙箱只读白名单（Turn 1 注入预算上限） |
+| 6 | **统计与诊断** | `src/core/{telemetry,doctor,diagnostics}.mjs` | 上游真实计费与 Prompt Cache 命中率统计、耗时账本、Environment Doctor、一键脱敏诊断包 |
+| 7 | **各家引擎适配** | `src/engines/{base,codex,claude-code,universal-acp,universal-headless}.mjs`、`src/engines/acp/` | 进程树强杀与死代理剥离、各协议 JSON-RPC / ACP / stream-json 驱动（只做协议适配与沙箱约束，不做上层业务策略） |
+| 8 | **插件系统** | `src/core/plugins/`（加载器、清单校验、隔离 JS 子进程 `worker-host.mjs`、加密凭据库与域名白名单/代注入请求工具箱），用户插件落 `<dataDir>/extensions/plugins/`，仓库 `plugins/` 存 5 个 MIT 额度插件 | 一级独立插件底座：承载私有渠道额度适配（`workbuddy-quota`/`qoder-quota`/`codearts-quota`/`doubao-quota`/`minimax-credits`，本地便携版按摘要校验后捆绑，安装版须显式选择 `--with-quota-plugins`，不改变公开安装版默认策略）、未来软路由式独立插件子页面与可选外围小工具；凭据与核心调度完全隔离，额度强制 `advisoryOnly: true` 仅展示 |
 
-### 5.1 Codex (`codex.mjs`)
+> `upgrade-lock`（`src/core/cli-install/upgrade-manager.mjs` 使用的 `upgrade-lock.mjs`）为单进程内存锁边界：仅在当前 daemon 进程内互斥，不跨进程、不落盘。
 
-- Drives `codex app-server` directly, so it receives structured item deltas (agent messages, reasoning summaries, command output) rather than parsing a text log.
-- Emits normalized timeline events: thought blocks, `analyzed` file ranges, `edited` diffs with `+added/-removed` counts, command executions with status and exit code.
-- Parses rate-limit snapshots into live **5 h / 7 d quota** windows with reset timestamps, shown in the console and used by the priority queue.
-- Supports **mid-turn steering** (`turn/steer` with an `expectedTurnId`), exposed through `agent_relay_session(action="steer")`.
-- Reads `CODEX_HOME`/`~/.codex` only to detect login state and available models; it never writes there.
-
-### 5.2 DeepSeek Harness / ACP (`acp.mjs`)
-
-- Implements the standard ACP client handshake, session creation, prompt turns, and `session/update` notification handling.
-- **Structured X-ray timeline**: ACP `tool_call` payloads are condensed into one-line human summaries — shell tools become `title: command`, file tools become `title path L{start}-{end}`, search tools become `title "pattern" in path` — and merged in place by event `id`.
-- **Real Prompt Cache**: reads upstream usage counters, including reading `<dshHome>/sessions/**/<sid>/session.v4.jsonl.zstd` with Node 24's built-in zstd support (with a short flush wait) to recover exact `cacheReadTokens`.
-- **Two-level API channels**: a channel (Base URL + API key) owns models. For channel models the adapter writes an overlay profile **inside the plugin data directory** (`<PLUGIN_DATA>/dsh-profiles/<channel>/agent-relay-overlay.yml`), passes `--patch <overlay>`, and sets `DSH_HOME` and the API key through per-process environment variables only. The user's `~/.dsh/*` is read for detection but never modified.
-- ACP v1 enforces one in-flight prompt per session, so there is no native mid-turn steer: redirecting a wedged job means `interrupt` followed by re-asking with the same `sessionId`, which preserves the cache.
-- Requires **Node.js >= 24.9.0**; A.stand can use a portable Node 24 runtime instead of changing the system Node (see `AGENT_INSTALL.md`).
-
-### 5.3 Claude Code (`claude-code.mjs`)
-
-- Runs `claude -p --output-format stream-json --resume <sessionId>` and maps stream events to usage telemetry.
-- Anthropic reports `input_tokens` **excluding** cache reads/writes, so the adapter reconstructs total input as `input + cache_read + cache_creation` before computing hit rate (see [§6.3](#63-usage-normalization)).
-
-### 5.4 Antigravity CLI (`antigravity.mjs`)
-
-- Headless one-shot delegation via `agy -p` with optional `--resume` and `--model`.
-- Produces plain text output: no structured timeline, no upstream cache counters. Treated as experimental.
-- Never writes `~/.gemini/antigravity-cli/*`.
+### 2.1 CLI 额度分类、统一标准形态与归并契约（2026-12-11 拍板）
+- **2026-12-13 接线核对**：逐引擎声明在 `src/core/cli-catalog/quotas.mjs`；`src/core/quotas/projection.mjs` 为主窗和托盘共用的只读展示入口。`hasOfficialQuota` 表示有本体读取路径，非账号已授权或厂商公开承诺。见[逐项证据与验证范围](research/RESEARCH-CLI-QUOTA-2026-12-13.md)。
+- **3 类数据来源**（无可信来源则仅提示人工核对，不发起探测）：
+  1. **本体读取**：`src/core/quotas/providers/` 按提供方解码（如 Codex、OpenCode Go、DeepSeek 直连余额、Copilot SDK、Claude 被动状态栏）。
+  2. **纯插件口**：官方无公开 CLI 额度接口，全由独立插件通过宿主代签凭据复用查询并汇入总账（如华为云 CodeArts）。
+  3. **原生 + 插件互补**：既有官方订阅口，又有非官方免费/购买积分（如 MiniMax：本体管 M Plan，插件补积分余额与到期批次；另有 Qoder、CodeBuddy/WorkBuddy、豆包的可选补充路径，不得跨账号或区域猜配）。
+- **账号级唯一归并**：后端总账以 **`引擎 + 账号（主/备）+ 区域 + 通道`** 区分额度，同一已证明的身份不重复展示；第 3 类严格按 **「原生优先、插件兜底」** 融合（官方有有效套餐显官方，未订阅/为空时自动接插件结果）。
+- **4 种统一标准输出形态**（前后端解耦，统一口径不各弄各的）：
+  1. **双周期百分比**：能同时查到双窗口的总额与已用/剩余（如 Codex `5h + 7d`）；
+  2. **单周期百分比**：**仅当**上游返回明确百分比或已知正总量与已用/剩余、可算出真实比例时归此类（如 Kiro / Grok / MiniMax 订阅 / WorkBuddy / Qoder）；
+  3. **纯金额 / 纯积分数值**：仅能查到当前余额或积分数、无法算百分比时归此类（如 DeepSeek `¥`、Amp `$`、MiniMax 积分）；
+  4. **无额度接口**：明确标 `unsupported`，不误报异常、不画假绿。
+  - **通用可选「到期日 / 到期批次」附属字段**：不限于 MiniMax，凡金额、赠金（如 DeepSeek 新号赠金）或积分能查到到期日即统一挂出，查不到则省略。
 
 ---
 
-## 6. Sessions, Jobs & Prompt Cache
+## 3. 前端平级区域地图（`src/desktop-ui/` · 4 块平级区域）
 
-### 6.1 Explicit session lifecycle
+桌面控制台经 `scripts/build-desktop-ui.mjs` 离线编译为单一 `dist/desktop.html`（严格离线 CSP，无外链/CDN/eval），全部正式前端源码与样式文件遵循 **`>500` 行温和提醒 / `≤800` 行硬上限** 两档标准（按职责自然拆分，严禁硬切碎片）：
 
-| Situation | Behavior |
-| :--- | :--- |
-| `sessionId` omitted | A **clean new session** is created. Unrelated tasks never share context. |
-| `sessionId` provided | The same session is resumed, preserving context **and** the upstream prompt cache, across A.stand restarts. |
-
-Every reply footer carries the `sessionId`, so a follow-up is just the same call with a delta-only prompt plus that id. The UI distinguishes "new task" from "follow-up" so the model matches.
-
-### 6.2 Job artifacts
-
-All state lives under the plugin data directory (`<PLUGIN_DATA>`, passed to the server as `--data-dir`):
-
-```text
-<PLUGIN_DATA>/
-├── settings.json          # settings, model/channel definitions, priority queues
-├── secrets.json           # API keys only (0600, atomic write)
-├── sessions.json          # session records (role, engine, model, timestamps, retention)
-├── cooldowns.json         # per-model cooldown & reset bookkeeping
-├── telemetry.jsonl        # one JSON line per reported turn (real upstream counters)
-├── jobs/
-│   ├── <jobId>.status.json    # atomic snapshot: pid, sessionId, status, lastSummary
-│   ├── <jobId>.events.json    # structured timeline events
-│   └── <jobId>.log            # raw turn transcript
-├── outputs/<jobId>.txt        # full final transcript (when the inline report is capped)
-├── worktrees/<jobId>/         # retained Git worktrees (see §10)
-└── dsh-profiles/<channel>/agent-relay-overlay.yml
-```
-
-Writes are atomic (temp file + rename). `retentionDays` (default 30) prunes expired sessions and job artifacts.
-
-### 6.3 Usage normalization
-
-`normalizeUsage()` in `telemetry.mjs` converts each engine's native usage shape into one schema and **never fabricates numbers**: if upstream did not report cache counters, the field is `null` and the UI shows `N/A` rather than an estimate.
-
-- **OpenAI / Codex / DeepSeek / ACP**: `inputTokens` already includes cached input. `hitRate = cached / input`.
-- **Anthropic / Claude Code**: `input_tokens` excludes cache read and creation. `totalInput = input + cache_read + cache_creation`, then `hitRate = cache_read / totalInput`.
-- Context utilization (`contextPct`) is computed only when the engine reports a context window.
-
-`TelemetryLogger` appends one JSONL row per turn and derives a summary: cumulative hit rate, last hit rate, token totals, latest context usage, and the last 20 chart points. In practice, long tool-loop sessions against Codex and DeepSeek reach 95%–99.8% hit rates, which is the main reason offloading is cheaper than doing the work inline.
-
-### 6.4 Crash recovery
-
-Job snapshots are written atomically and include the owning `pid`. On startup, snapshots still marked `running` whose owning process has exited are promoted to `interrupted`. The Team panel shows an `⚠ Interrupted` banner with **Copy Resume Prompt**, which carries the same `sessionId` so the task resumes with its cache intact rather than from scratch.
+| 区域 | 目录 / 落位 | 职责范围 |
+| :--- | :--- | :--- |
+| **1. 主壳** | `src/desktop-ui/app.js`（瘦身为薄主壳）、`template.html`、`icons.js` | 左侧导航、顶栏、全局总开关、主题与双语切换、页面路由与全局状态 |
+| **2. 8 个平级页面** | `src/desktop-ui/pages/`（`upstreams-view.js`、`roles-view.js`、`providers-view.js`、`observability-view.js`、`plugins-view.js`、`settings-view.js`）+ `activity-view.js`、`extensions-view.js`（按清晰职责自然拆分，硬上限 ≤800 行） | 与软件左侧 8 个菜单一一对应：已接上游、实时任务、角色与队列、技能与扩展、模型供应商、观测（原缓存与耗时）、**插件**、全局设置（未来插件自带独立子页面时，采用软路由式在「插件」下点箭头展开） |
+| **3. 公共弹窗与组件** | `src/desktop-ui/{cli-catalog-modal,cli-detail-modal,update-modal}.js`、`quota-bars.js`（规划锁定）及新增弹窗组件 | CLI 安装/升级、账号详情、智能选型策略弹窗、批量导入 Skill 弹窗、通用额度进度条等复用模块 |
+| **4. 样式区** | `src/desktop-ui/styles/`（拆分为基础深浅配色令牌、公共组件样式、各页面专属样式；编译时自动拼入离线单包） | 完整保留原有深浅双主题令牌与视觉外观，打包产物保持离线单文件且零外链 |
 
 ---
 
-## 7. Async Doorbell & Stall Gatekeeper
+## 4. 配套规则、目录卫生与发布管线
 
-Both features are **off by default** for predictable synchronous behavior.
-
-### 7.1 Async background mode + doorbell
-
-When `asyncBackgroundMode` is ON and `waitSec` is omitted:
-
-1. `agent_relay_ask` returns in about a second with the job id and a ready-to-run doorbell command:
-   ```bash
-   node dist/wait-job.mjs --data-dir <PLUGIN_DATA> --stall-sec 180 <jobId>
-   ```
-2. The Lead Agent runs that command as a host background command. The chat is unlocked immediately and the Lead Agent spends **zero polling tokens** while the subagent works.
-3. `wait-job.mjs` is a zero-dependency script that reads `<dataDir>/jobs/<jobId>.status.json` every 1.5 s (polls exit codes):
-
-   | Exit | Meaning |
-   | :--- | :--- |
-   | `0` | Every watched job completed |
-   | `1` | At least one job errored or was interrupted (including host crash) |
-   | `2` | A running job exceeded `--stall-sec` of silence |
-   | `3` | The MCP process that owned a running job exited |
-   | `4` | Bad usage, or no status file appeared within the grace period |
-   | `5` | The continuing job reached its duration check-in interval |
-
-4. On exit, the host wakes the Lead Agent with a concise summary — never the raw log. If the user is chatting about something else, the Lead Agent answers that first and appends a one-line notice.
-
-A waiter can watch one job or a group. Grouped completion waits for every watched job to finish. After a duration check-in, the lead may continue waiting by running the printed rearm command. The waiter starts the next interval and retains the original list of job IDs.
-
-### 7.2 Stall gatekeeper AI
-
-When `inspectorEnabled` is ON and a job goes silent beyond the timeout, the gatekeeper reads **only** the task summary (≤ ~1.2K chars) and the last ~30 X-ray lines — never the full history — and returns exactly one verdict:
-
-- `VERDICT: CONTINUE` — the job is merely slow (e.g. a long build); the silence timer is extended up to three times without waking the Lead Agent.
-- `VERDICT: ALERT` — the job is genuinely stuck; the doorbell exits with code `2`.
-
-The gatekeeper records a short description of the latest activity in the selected UI language. Its verdict expands in the timeline. Real progress clears deferrals. When the gatekeeper is enabled, the broker sets the silence alert after its verdict.
-
-### 7.3 Restart handoff
-
-For a continuation with evidence of outstanding work, `recover` checks recent disk snapshots by known job IDs or by the original workspace and conversation ID. A completed result stays unread until the lead reads and acknowledges it. An interrupted job supplies `resumeJobId` for the original session, model, and effective worktree. Regular turns use no recovery lookup.
+- **宿主配套规则与 Skill**：`plugin/rules/AGENTS.md`（常驻委托门禁与三梯队动态选型）+ `plugin/skills/agent-relay/{SKILL.md,references/*.md}`（3 层按需作战手册）。
+- **项目目录分层**：`docs/`（活文档、`research/` 提炼调研、`design/` 定稿设计三件套）· `AGENTS.md` + `aoci.*`（里程碑代码认知索引）· `scripts/`（构建、打包、零 Token 门铃 `wait-job.mjs` 与回归测试）· `inputs/`（`.gitignore` 忽略，放竞品参考源码如 `inputs/CodexBar/`、`inputs/magpie/`）。
+- **构建与多平台发版**：
+  - `npm run build`：esbuild 打包 `dist/{daemon.mjs,desktop.html,stdio-bridge.mjs,wait-job.mjs}`；
+  - `npm run package:desktop -- --with-node --zip --installer`：组装 Windows 独立绿色版 / 轻量便携版 / NSIS 安装器；
+  - `.github/workflows/release.yml`：推送 `v*` 标签自动触发 Windows / macOS / Linux 三端矩阵构建并附 `latest.json`、`latest.json.sig` 与 `SHASUMS256.txt` 发布至 GitHub Releases。
 
 ---
 
-## 8. Data & Secrets Model
+## 5. 安全、零侵入与测试底线
 
-- **Two-level channels**: a *channel* (provider, Base URL, API key) owns *models*. Clicking **Fetch Models** issues `GET /models` against the channel and batch-imports the result. Reserved id prefixes (`dsh:`, `cli:`) are rejected for user-defined ids.
-- **Secret isolation**: API keys are stored only in `secrets.json`, written atomically with mode `0600`. They never appear in `settings.json`, job logs, telemetry rows, or the UI payload — the UI only receives masked strings (`maskSecret`).
-- **Origin-change re-entry**: changing a channel's Base URL to a different origin requires re-entering the key. A stored key is never replayed against a new endpoint.
-- Keys reach child processes only through per-process environment variables; nothing is persisted into external CLI configuration.
-- A corrupted `secrets.json` fails closed: the server refuses to start and asks you to restore a readable file rather than silently discarding keys.
-
-Full threat model and disclosure process: [SECURITY.md](../SECURITY.md).
-
----
-
-## 9. Sandbox & Safety Boundaries
-
-A.stand enforces six independent layers:
-
-1. **Zero-mutation guarantee** — `~/.codex/config.toml`, `~/.dsh/` configs, `~/.claude/` configs, and `~/.gemini/antigravity-cli/settings.json` are never modified by A.stand (upstream CLIs still manage their own normal session logs). Isolation uses ephemeral env vars, ephemeral CLI flags, and overlay files inside the plugin data directory.
-2. **Master hard switch** — enforced inside the MCP server, not in the UI. OFF blocks all new subagent delegation (`ask` / `review`); manual UI checks (Test Connection, Fetch Models, Codex status) remain available when clicked.
-3. **Read-only `Oracle`** — not configurable to a higher privilege level; enforced natively on Codex (`read-only`), fail-closed permission denial on ACP (`dsh`), read-only tool allowlist on Claude Code, and prompt-level only on experimental `agy`.
-4. **Workspace-write `Hephaestus`** — serialized by a per-workspace write mutex by default (with native `workspace-write` sandbox on Codex; `danger-full-access` exists only behind an explicit, default-off setting).
-5. **Secret isolation** — see [§8](#8-data--secrets-model).
-6. **Worktree boundary** — optional parallel writers get isolated Git checkouts/branches (not OS containers), see [§10](#10-git-worktree-isolation).
-
-Practical note for contributors: when `Hephaestus` runs against A.stand's own repository inside a `workspace-write` sandbox on Windows, some toolchains (piped `esbuild` spawns, headless browser tests, writes into the host plugin directory) are blocked by the sandbox. Finish code changes and syntax checks inside the subagent, then run `npm run install:antigravity` and `npm run test:e2e` on the host.
-
----
-
-## 10. Git Worktree Isolation
-
-**Status: implemented, opt-in** (`allowWorktreeParallelWrite`, default `false`).
-
-### 10.1 Default behavior
-
-- `oracle` jobs run in parallel slots bounded by `maxConcurrency`.
-- `hephaestus` jobs take a per-workspace write mutex, keyed by the normalized workspace path (and by repository root when the target is inside a Git checkout, so two directories of the same repo cannot race).
-
-### 10.2 Parallel writer behavior
-
-When the setting is ON and the target is a Git checkout with an existing commit:
-
-1. A second concurrent writer for a busy checkout gets its own worktree instead of queueing. A job can also request this explicitly with `worktree: true`.
-2. The worktree is created from `HEAD` at `<dataDir>/worktrees/<jobId>` on branch `astand/<jobId>`.
-3. If the requested `cwd` is a subdirectory of the repository, that relative subdirectory is recreated inside the worktree (Git does not materialize empty or untracked directories) and becomes the job's working directory.
-4. Non-Git directories always fall back to the mutex.
-
-### 10.3 Finalization
-
-- A worktree that finishes with **no local changes and no new commits** is removed automatically and its branch is deleted.
-- A worktree with changes is **retained**. To integrate it from the source checkout:
-
-  ```bash
-  cd "<source-checkout>"
-  git -C "<worktreePath>" add -A && git -C "<worktreePath>" commit -m "<message>"
-  git merge astand/<jobId>
-  git worktree remove "<worktreePath>"
-  ```
-
-- Session follow-ups for a retained worktree must use that worktree's working directory as `cwd`.
-- Because worktrees share the machine, tests inside them must use ephemeral resources — bind `port: 0` rather than fixed ports.
-
----
-
-## 11. Build, Install & Test
-
-```bash
-npm ci                          # deterministic install (used by CI)
-npm run build                   # esbuild bundle -> dist/server.mjs, dist/console.html, dist/wait-job.mjs
-npm run install:antigravity     # build + deploy into the Antigravity plugins directory
-npm run check:contracts         # detect local engines & verify the Codex protocol contract
-npm run test:e2e                # full 9-section E2E suite incl. strict-CSP headless browser checks
-npm run uninstall:antigravity   # clean removal; external CLI configs untouched
-```
-
-The E2E suite covers: console syntax and MCP stdio handshake; the master hard switch; legacy migration, channel CRUD, and secret isolation; settings, quotas, and cooldown/exhaustion pausing; Codex persistence and cross-restart cache; MCP restart and cross-restart cache verification; X-ray tool summarization and the zero-token doorbell; status snapshots, `outputs/*.txt`, and opt-in settings; and startup crash recovery.
-
-CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm run build`, and `npm run test:e2e` on `ubuntu-latest` with Node 24, setting `AGENT_RELAY_E2E_NO_BROWSER_SANDBOX=1` so the headless browser check works inside the CI container.
-
-> Antigravity hot-reloads `dist/console.html` when the side panel is reopened, but backend changes in `dist/server.mjs` require restarting Antigravity.
-
----
-
-## 12. Extending A.stand
-
-### 12.1 Adding or fixing an engine adapter
-
-1. Each engine is exactly one file under `src/engines/` implementing the same turn interface (spawn/resume, activity callbacks, usage reporting, session id discovery).
-2. Reuse `src/engines/base.mjs` for role prompts, activity helpers, process teardown, and UTF-8 environment handling.
-3. Report usage through `normalizeUsage()`; never invent counters.
-4. Call `npm run check:contracts`, then `npm run build` and `npm run test:e2e`. For Codex, the authoritative schema can be exported locally:
-   ```bash
-   codex app-server generate-json-schema --out ./tmp-schema
-   ```
-5. Update only the affected adapter, the engine metadata in `src/core/constants.mjs`, and the maturity table in the READMEs.
-
-### 12.2 Design invariants
-
-Any change must preserve:
-
-- **Zero mutation** of external CLI configuration.
-- **Read-only `Oracle`** and a write mutex for `Hephaestus` unless explicitly overridden.
-- **Explicit session semantics** — no implicit context bleed between unrelated tasks.
-- **Honest telemetry** — `null`/`N/A` instead of fabricated cache numbers.
-- **Bounded Lead context** — new tools that return large payloads must be UI-only (`visibility: ["app"]`).
-- **Atomic persistence** for any file the UI or the doorbell reads concurrently.
-
-### 12.3 Roadmap direction
-
-1. **Public release hygiene** — documentation, security policy, CI, and machine-readable discovery files (this repository state).
-2. **Standalone portable runtime (v2 vision)** — decouple the MCP core into a local daemon (HTTP MCP + lightweight WebView2/Tauri tray UI) with a **Hosts** tab for one-click install into Antigravity, Codex CLI, Claude Code, and Cursor, plus **per-host routing / anti-self-recursion** (e.g. a Codex host skips Codex and delegates to DeepSeek, Claude, or Gemini) so closing an IDE no longer kills running subagents.
+1. **零改写与密钥隔离**：只读外部 CLI 配置（Kiro SQLite 采用临时目录一致性快照只读，严禁在源目录产生 `-wal`/`-shm`）；**彻底放弃内置 WebView2 网页 Cookie 与手动粘贴 Cookie 方案**；API Key 存本机 `secrets.json`（`0600`），插件凭据独立 AES-256-GCM 存 `<dataDir>/extensions/plugins-secrets.json`（带域名约束的凭据由宿主代注入，worker 不可直读明文），绝不入库或进诊断包。
+2. **工作区与零项目复制传递**：两个角色都默认 `workspace-write` + 同目录写互斥（Worktree 并行与完全访问需显式开启）。**跨引擎上下文/技能/交接日志传递原则（2026-12-07 拍板）**：绝不往用户项目目录复制或写入临时文件夹；非 Codex ACP 引擎直接读取 `~/.astand/` 路径；Codex 通过 `sandbox_workspace_write.writable_roots` 定向放开两个非密钥、非检查点子目录（`~/.astand/extensions/skills/` 与纯文本交接副本 `~/.astand/handoff-logs/`，不含根目录 `secrets.json`、`worktrees/` 与守护进程信任的 `jobs/` 检查点）。
+3. **验证与门卫**：施工期跑秒级单测、构建与技能库 `guard_common.py --staged`（默认同时查隐私 + `>500 提醒 / >800 硬阻塞` 两档行数门禁）；整波池 A 全部完工后统一跑 1 次隔离零外连真浏览器黑盒验收（`tests/e2e/qa_pool_a.mjs`）与 `guard_common.py --all --links`。

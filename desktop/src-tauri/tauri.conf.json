@@ -17,11 +17,26 @@
         "minWidth": 860,
         "minHeight": 580,
         "center": true,
-        "visible": true,
+        "visible": false,
         "resizable": true,
-        "focus": true,
-        "decorations": true,
+        "focus": false,
+        "decorations": false,
         "backgroundColor": "#111827"
+      },
+      {
+        "label": "tray-popover",
+        "create": false,
+        "title": "A.stand",
+        "width": 360,
+        "height": 300,
+        "resizable": false,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": true,
+        "backgroundColor": "#f8f9ff"
       }
     ],
     "security": {
@@ -30,9 +45,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": "all",
+    "createUpdaterArtifacts": false,
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "shortDescription": "A.stand desktop shell",
-    "longDescription": "Native Windows tray shell that supervises the A.stand resident daemon and renders its console in WebView2."
+    "longDescription": "Native desktop tray shell that supervises the A.stand resident daemon and displays its local console."
   }
 }

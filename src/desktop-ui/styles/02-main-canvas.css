@@ -1,0 +1,179 @@
+/* ==========================================================================
+   Main canvas
+   ========================================================================== */
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+}
+
+/* #33 — one 38px borderless-friendly topbar for the whole site. The left/middle strip is a
+   native drag region; every tool and window control sits outside it, flush to the right edge. */
+.topbar {
+  flex-shrink: 0;
+  height: var(--topbar-h, 38px);
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+  user-select: none;
+}
+
+.topbar-drag {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 32px;
+}
+
+.topbar-spacer {
+  flex: 1;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 8px;
+}
+
+.topbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--ink-2);
+  background: transparent;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.topbar-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.topbar-btn.icon-only {
+  width: 28px;
+  padding: 0;
+}
+
+/* 1px separator between the app tools and the Windows-style window controls. */
+.topbar-divider {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--border);
+}
+
+.topbar-window {
+  display: flex;
+  align-self: stretch;
+  align-items: stretch;
+}
+
+.win-btn {
+  width: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 400;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+/* Browser preview: the layout stays pixel-identical but the controls are honestly disabled. */
+.win-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+  color: var(--ink-3);
+}
+
+/* The close control hides to the tray (the daemon keeps running), so it is never a red "kill". */
+.win-btn.close:hover {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.topbar-btn.active {
+  background: var(--bg-active);
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.topbar-btn.has-update {
+  color: var(--brand);
+  background: var(--brand-soft);
+  font-weight: 550;
+}
+
+.gateway-label {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.app.sidebar-collapsed .gateway-label {
+  display: none;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 22px 24px 56px;
+  /* Reserve the scrollbar track so a vertical scrollbar never narrows the frame. */
+  scrollbar-gutter: stable;
+}
+
+.content.content-flush {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.content-inner {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  animation: rise-in 220ms ease both;
+}
+
+.content-inner.wide {
+  max-width: 1180px;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+

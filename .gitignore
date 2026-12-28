@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-desktop/
+inputs/
 data/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
@@ -10,9 +11,12 @@ scripts/tmp-*.mjs
 *.bak
 .env
 .env.*
+.aoci/
 .codex/
 .mcp.json
 .claude/settings.json
 opencode.json
 .DS_Store
 Thumbs.db
+video/node_modules/
+video/out/
