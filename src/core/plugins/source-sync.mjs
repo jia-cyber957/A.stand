@@ -74,20 +74,7 @@ export function scanBoundSources(registry, { automatic = false } = {}) {
   if (automatic && registry.lastSourceScanAt && Date.now() - registry.lastSourceScanAt < SOURCE_SCAN_INTERVAL) {
     return Promise.resolve([]);
   }
-  return registry.serial(async () => {
-    if (registry.closed) return [];
-    registry.lastSourceScanAt = Date.now();
-    const results = [];
-    for (const entry of registry.entries.values()) {
-      if (!entry.sourcePath) continue;
-      try {
-        results.push(await scanEntry(registry, entry));
-      } catch {
-        results.push({ id: entry.manifest.id, sourceBound: true, status: "error" });
-      }
-    }
-    return results;
-  });
+  return sync(registry);
 }
 
 export function scheduleSourceScan(registry) {

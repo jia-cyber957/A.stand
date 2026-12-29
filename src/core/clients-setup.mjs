@@ -1,5 +1,6 @@
 import path from "node:path";
 import { DEFAULT_DAEMON_URL } from "./constants.mjs";
+import { buildMcpEntry } from "./upstream-hosts/catalog.mjs";
 import { cleanText } from "./clients-util.mjs";
 
 /**
@@ -22,28 +23,13 @@ export function buildClientSetupBundle(client, token, { httpUrl, bridgeScript, r
   const customSlot = client.customName;
   const stdioCommand = `node "${bridge}" --url "${url}" --token "${token}"`;
 
-  const httpConfig = {
-    mcpServers: {
-      "a-stand": {
-        type: "streamableHttp",
-        url,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "X-Astand-Token": token,
-        },
-      },
-    },
-  };
-  const stdioConfig = {
-    mcpServers: {
-      "a-stand": {
-        command: "node",
-        args: [bridge, "--url", url, "--token", token],
-      },
-    },
-  };
-  const httpConfigJson = JSON.stringify(httpConfig, null, 2);
-  const stdioBridgeConfigJson = JSON.stringify(stdioConfig, null, 2);
+  // The generic prompt keeps its portable Streamable HTTP shape and shares the managed writer.
+  const generic = { mcp: { http: { type: "streamableHttp", urlKey: "url", headersKey: "headers" } } };
+  const config = transport => ({ mcpServers: {
+    "a-stand": buildMcpEntry(generic, { transport, url, token, bridgeScript: bridge }),
+  } });
+  const httpConfigJson = JSON.stringify(config("http"), null, 2);
+  const stdioBridgeConfigJson = JSON.stringify(config("stdio"), null, 2);
   const codex = isCodexClient(client);
   const ruleCount = codex ? 5 : 4;
   const codexWakeZh =

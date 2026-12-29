@@ -1,118 +1,38 @@
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { sanitizeHandoffText } from "../gatekeeper.mjs";
+import * as files from "../store/job-files.mjs";
 import { RECOVER_ACTION_TEXT_MAX, lastMeaningfulAction } from "./job-activity.mjs";
 
 const MAX_INLINE_TEXT = 24_000;
 const STATUS_WRITE_THROTTLE_MS = 2_500;
 
-export function writeAtomicJson(target, value, { identify = false } = {}) {
-  const tmp = `${target}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), "utf8");
-    const stat = identify ? fs.statSync(tmp) : null;
-    fs.renameSync(tmp, target);
-    return stat;
-  } finally {
-    if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
-  }
-}
-
-export function safeReadCheckpoint(filePath) {
-  try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
 export function createJobPersistenceMethods(ops) {
   return {
-    statusPath(jobId) {
-      return path.join(this.store.dataDir, "jobs", `${jobId}.status.json`);
-    },
-
     readJobSnapshot(jobId) {
-      return safeReadCheckpoint(ops(this).statusPath(jobId));
+      return files.readJobSnapshot(this.store, jobId);
     },
 
-    /**
-     * Recover the worktree identity for a persisted session that predates the session-record
-     * worktree field. Only an exact sessionId match is accepted, so an unrelated job can never
-     * be attached to the continuation. The newest matching checkpoint wins.
-     */
-    findSessionWorktree(sessionId, cwd = "") {
-      const id = String(sessionId || "").trim();
-      if (!id) return null;
-      const dir = path.join(this.store.dataDir, "jobs");
-      let names = [];
-      try { names = fs.readdirSync(dir); } catch { return null; }
-      const wanted = cwd ? path.resolve(cwd) : "";
-      let checked = 0;
-      let best = null;
-      for (const name of names) {
-        if (!name.endsWith(".status.json") || ++checked > 500) continue;
-        const snap = safeReadCheckpoint(path.join(dir, name));
-        if (!snap?.worktree?.branch || snap.sessionId !== id) continue;
-        if (wanted) {
-          const paths = [snap.cwd, snap.worktree.effectiveCwd, snap.worktree.worktreeRoot]
-            .filter((value) => typeof value === "string" && value)
-            .map((value) => path.resolve(value));
-          if (!paths.includes(wanted)) continue;
-        }
-        const updatedAt = Number(snap.updatedAt || snap.startedAt || 0);
-        if (!best || updatedAt >= best.updatedAt) best = { worktree: snap.worktree, updatedAt };
-      }
-      return best?.worktree || null;
-    },
-
-    eventsPath(jobId) {
-      return path.join(this.store.dataDir, "jobs", `${jobId}.events.json`);
+    findSessionWorktree(sessionId, cwd) {
+      return files.findSessionWorktree(this.store, sessionId, cwd);
     },
 
     readJobEvents(jobId) {
-      try {
-        const record = JSON.parse(fs.readFileSync(ops(this).eventsPath(jobId), "utf8"));
-        return Array.isArray(record?.activities) ? record : null;
-      } catch {
-        return null;
-      }
+      return files.readJobEvents(this.store, jobId);
     },
 
     saveJobEvents(job) {
-      try {
-        writeAtomicJson(ops(this).eventsPath(job.jobId), { prompt: job.promptPreview || "", activities: job.activities || [] });
-      } catch {}
+      try { files.writeJobEvents(this.store, job.jobId, job.promptPreview || "", job.activities || []); } catch {}
     },
 
     readFinalText(jobId) {
-      try {
-        return fs.readFileSync(ops(this).outputPath(jobId), "utf8");
-      } catch {
-        return "";
-      }
+      return files.readJobText(files.jobOutputPath(this.store, jobId));
     },
 
     outputPath(jobId) {
-      return path.join(this.store.dataDir, "outputs", `${jobId}.txt`);
+      return files.jobOutputPath(this.store, jobId);
     },
 
     exportHandoffLog(job) {
-      const dir = path.join(this.store.dataDir, "handoff-logs");
-      const target = path.join(dir, `${job.jobId}.log`);
-      const tmp = `${target}.${randomUUID()}.tmp`;
-      fs.mkdirSync(dir, { recursive: true });
-      if (!fs.lstatSync(dir).isDirectory()) throw new Error("The handoff-logs path must be a directory.");
-      try {
-        // Publish a transcript copy without following or overwriting any pre-existing file link.
-        fs.copyFileSync(job.logPath, tmp, fs.constants.COPYFILE_EXCL);
-        fs.renameSync(tmp, target);
-        return target;
-      } finally {
-        try { fs.unlinkSync(tmp); } catch {}
-      }
+      return files.exportHandoffLog(this.store, job);
     },
 
     buildStatusSnapshot(job, status = job.status) {
@@ -173,16 +93,13 @@ export function createJobPersistenceMethods(ops) {
       };
     },
 
-    // Atomic tmp+rename so wait-job.mjs never observes a half-written snapshot.
-    writeStatusSnapshot(job, { force = false, required = false, status = job.status } = {}) {
+    writeStatusSnapshot(job, { force = false, required = false, status = job.status, initial } = {}) {
       const now = Date.now();
       if (!force && job.statusFileAt && now - job.statusFileAt < STATUS_WRITE_THROTTLE_MS) return;
       try {
-        const target = ops(this).statusPath(job.jobId);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
         const snapshot = ops(this).buildStatusSnapshot(job, status);
-        const stat = writeAtomicJson(target, snapshot, { identify: true });
-        ops(this).cacheJobSnapshot(job.jobId, target, snapshot, stat);
+        if (initial) files.createJobFiles(this.store, snapshot, initial.logHeader, initial.checkpoint);
+        else files.writeJobSnapshot(this.store, snapshot);
         job.statusGatekeeperArmed = snapshot.gatekeeperArmed;
         job.statusFileAt = now;
         if (!required) ops(this).emitStateChange("job_status", { jobId: job.jobId });
@@ -192,23 +109,10 @@ export function createJobPersistenceMethods(ops) {
     },
 
     persistInitialJob(job, logHeader, { checkpoint, wt } = {}) {
-      const { jobId, logPath } = job;
-      const statusPath = ops(this).statusPath(jobId);
+      const { jobId } = job;
       try {
-        fs.mkdirSync(path.dirname(logPath), { recursive: true });
-        fs.writeFileSync(logPath, logHeader, "utf8");
-        ops(this).writeStatusSnapshot(job, { force: true, required: true });
-        if (checkpoint) {
-          const target = ops(this).statusPath(checkpoint.jobId);
-          const snapshot = { ...checkpoint, resumedBy: jobId };
-          const stat = writeAtomicJson(target, snapshot, { identify: true });
-          ops(this).cacheJobSnapshot(checkpoint.jobId, target, snapshot, stat);
-        }
+        ops(this).writeStatusSnapshot(job, { force: true, required: true, initial: { logHeader, checkpoint } });
       } catch (err) {
-        for (const file of [logPath, statusPath]) {
-          try { fs.unlinkSync(file); } catch {}
-        }
-        ops(this).cacheJobSnapshot(jobId);
         if (wt) ops(this).finalizeWorktree(job, wt);
         throw new Error(`Could not persist initial state for job ${jobId}: ${err?.message || err}${job.worktreeNotice || ""}`, { cause: err });
       }
@@ -216,28 +120,16 @@ export function createJobPersistenceMethods(ops) {
 
     saveJobOutput(job) {
       const text = job.finalText || job.result?.text;
-      if (typeof text !== "string" || !text) {
-        // #50: dispatch pre-fills job.outputPath with the future outputs/<jobId>.txt path.
-        // Nothing was persisted, so clear that preset — otherwise the terminal snapshot
-        // (outputPath: job.outputPath || "") would still fabricate a non-existent file.
-        if (job.outputPath && !fs.existsSync(job.outputPath)) delete job.outputPath;
-        return;
+      if (typeof text === "string" && text) {
+        try {
+          job.outputPath = files.writeJobOutput(this.store, job.jobId, text);
+          job.outputVersion = (job.outputVersion || 0) + 1;
+          return true;
+        } catch {} // Keep any previously published output and its version.
       }
-      const outFile = ops(this).outputPath(job.jobId);
-      const tmp = `${outFile}.${process.pid}.tmp`;
-      try {
-        fs.mkdirSync(path.dirname(outFile), { recursive: true });
-        fs.writeFileSync(tmp, text, "utf8");
-        fs.renameSync(tmp, outFile);
-        job.outputPath = outFile;
-        job.outputVersion = (job.outputVersion || 0) + 1;
-        return true;
-      } catch {
-        if (job.outputPath && !fs.existsSync(job.outputPath)) delete job.outputPath;
-        return false;
-      } finally {
-        try { fs.rmSync(tmp, { force: true }); } catch {}
-      }
+      // A preallocated path is not evidence that a file was actually published.
+      if (job.outputPath && !files.hasJobOutput(this.store, job.jobId)) delete job.outputPath;
+      return false;
     },
 
     trimOutputIfHuge(text, jobId) {

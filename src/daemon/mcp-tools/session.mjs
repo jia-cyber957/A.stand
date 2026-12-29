@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { resolveWakeMode } from "../../core/orchestrator/wake-mode.mjs";
+import { resolveWakeMode } from "../../core/upstream/index.mjs";
 
 // Keep the process pool ultra-compact on the MCP wire: the desktop dashboard keeps the full
 // `quarantinedPids` list, the wire only needs the numeric count and the watermark level.
@@ -71,19 +71,34 @@ export function registerSessionTool(server, deps) {
       recordCall("agent_relay_session", { action: args.action || "" });
       try {
         const ctx = clientContext();
+        const currentMcpSessionId = ctx.mcpSessionId || deps.getMcpSessionId?.() || "";
+        const scoped = {
+          ...args,
+          clientId,
+          ...(currentMcpSessionId && { mcpSessionId: currentMcpSessionId }),
+        };
         const base = args.action === "steer"
-          ? { ...args, steerSource: "mcp", steerClientName: ctx.clientLabel || clientId }
-          : args;
+          ? { ...scoped, steerSource: "mcp", steerClientName: ctx.clientLabel || clientId }
+          : scoped;
         const res = args.action === "doctor"
           ? await orchestrator.sessionAction(base, doctorOptions?.() ?? { daemonInfo: { clientRegistry } })
-          : await orchestrator.sessionAction(args.action === "suspend_wait" ? { ...base, clientId } : base);
+          : await orchestrator.sessionAction(base);
         if (args.action === "status") {
           const strategySync = await syncStrategy();
           // Pool A #49: expose this session's effective adaptive wake mode (and a short
           // explanation) at the top level and inside limits, mirroring strategySync.wakeMode.
           const wake = deps.getWakeInfo?.() || resolveWakeMode({});
+          const compacted = compactStatus(res);
+          const activeJobs = Array.isArray(compacted.activeJobs)
+            ? compacted.activeJobs.map((job) => ({
+                ...job,
+                ...(currentMcpSessionId ? { ownedByCurrentSession: job.mcpSessionId === currentMcpSessionId } : {}),
+              }))
+            : compacted.activeJobs;
           const payload = {
-            ...compactStatus(res),
+            ...compacted,
+            activeJobs,
+            ...(currentMcpSessionId && { mcpSessionId: currentMcpSessionId }),
             wakeMode: wake.wakeMode,
             wakeGuidance: wake.guidance,
             limits: { ...(res.limits || {}), wakeMode: wake.wakeMode, wakeGuidance: wake.guidance },

@@ -585,6 +585,7 @@ await test("insufficient permissions is authentication failure and does not cool
     return healthyTurn(model, "authorized-session");
   });
   const relay = start();
+  store.updateTopSettings({ autoFallbackOnLimit: false });
   const result = await ask(relay, cwd);
   assert.equal(result.status, "failed", result.text);
   assert.match(result.text, /insufficient permissions.*model/);
@@ -619,9 +620,11 @@ await test("a hot session reports its own 429 and a fresh session can use the he
   const pinnedReview = await review(relay, cwd, { sessionId: hotId });
   assert.equal(pinnedReview.status, "session_model_rate_limited", pinnedReview.text);
   assert.match(pinnedReview.text, /\[SESSION_MODEL_RATE_LIMITED\]/);
+  store.updateTopSettings({ autoFallbackOnLimit: false });
   const fresh = await ask(relay, cwd);
   assert.equal(fresh.status, "model_unavailable", fresh.text);
   assert.match(fresh.text, /Healthy alternatives[^\n]*cli:codex:healthy/);
+  store.updateTopSettings({ autoFallbackOnLimit: true });
   const explicitFresh = await ask(relay, cwd, { modelId: b });
   assert.equal(explicitFresh.status, "completed", explicitFresh.text);
   assert.equal(explicitFresh.sessionId, "fresh-cli-session");

@@ -1,3 +1,4 @@
+import { releaseJobWriters } from "./admission.mjs";
 import { processBudget } from "../../engines/acp-base/pool.mjs";
 import { mountedEngine } from "../../engines/gateway/mount.mjs";
 import { summarizeJobPerf } from "./perf.mjs";
@@ -18,9 +19,7 @@ export function createJobLifecycleMethods(ops) {
           const { release } = job.suspended;
           delete job.suspended;
           release();
-          for (const key of job.writerKeys || []) {
-            if (this.activeWriters.get(key) === job.jobId) this.activeWriters.delete(key);
-          }
+          releaseJobWriters(this.activeWriters, job);
         }
         job.status = status;
         job.stopGatekeeper?.();

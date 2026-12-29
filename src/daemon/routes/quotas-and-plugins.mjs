@@ -7,7 +7,7 @@ import { windowsFolderDialog } from "./windows-folder-dialog.mjs";
 import { readJsonBody, sendJson } from "../http-util.mjs";
 
 const execFileAsync = promisify(execFile);
-const FILE_FILTERS = { zip: "ZIP (*.zip)|*.zip", info: "WorkBuddy (*.info)|*.info" };
+const FILE_FILTERS = { zip: "ZIP (*.zip)|*.zip", info: "Credentials (*.info)|*.info" };
 
 async function pickPluginPath(kind) {
   if (kind !== "folder" && !Object.hasOwn(FILE_FILTERS, kind)) {
@@ -90,7 +90,7 @@ async function handlePlugins(plugins, scheduler, req, res, segments) {
   const [, , id, action, slot] = segments;
   if (segments.length > 5) return false;
   if (req.method === "GET" && !id) {
-    sendJson(res, 200, { ok: true, plugins: await plugins.list() });
+    sendJson(res, 200, { ok: true, plugins: await plugins.list({ management: true }) });
     return true;
   }
   if (req.method === "DELETE" && id && !action) {

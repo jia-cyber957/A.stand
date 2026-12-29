@@ -9,6 +9,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AcpEngine } from "../src/engines/acp.mjs";
 import { UniversalAcpEngine } from "../src/engines/universal-acp.mjs";
+import { UniversalHeadlessEngine } from "../src/engines/universal-headless.mjs";
+import { executionCapabilities } from "../src/core/downstream/execution.mjs";
+import { listCliManifests } from "../src/core/cli-catalog/manifest.mjs";
 import { CodexEngine } from "../src/engines/codex.mjs";
 import { DEFAULT_PROCESS_LIMIT, ProcessBudget, hasProcessLeases, processBudget, resolveProcessLimit } from "../src/engines/acp-base/pool.mjs";
 import { closeAcpClient, retainAcp } from "../src/engines/acp-base/lifecycle.mjs";
@@ -56,6 +59,50 @@ if (process.argv.includes("--fixture") || process.argv.includes("--codex-fixture
   const makeCodex = (budget, extra = {}) => new CodexEngine(() => false, { budget, ...extra,
     resolveBinaryFn: () => ({ command: process.execPath, prefixArgs: [HERE, "--codex-fixture"] }) });
   const run = (engine, cwd, prompt = "OK", extra = {}) => engine.runTurn({ cwd, role: "oracle", prompt, ...extra });
+
+  await test("CLI protocol declarations bound resume and sandbox tightening across every descriptor", { timeout: 5000 }, () => {
+    for (const def of listCliManifests()) {
+      const caps = executionCapabilities(def);
+      assert.deepEqual(caps, executionCapabilities(def.id));
+      assert.equal(caps.protocol, def.protocol);
+      assert.equal(caps.supportsResume, def.capabilities.sessions, def.id);
+      assert.equal(caps.supportsResumeSandboxTightening, def.id === "codex", def.id);
+    }
+    const forged = { id: "custom", capabilities: { sessions: true, supportsResumeSandboxTightening: true } };
+    assert.equal(executionCapabilities({ ...forged, protocol: "headless" }).supportsResume, false);
+    assert.equal(executionCapabilities({ ...forged, protocol: "acp" }).supportsResumeSandboxTightening, false);
+    assert.equal(executionCapabilities("unknown").supportsResumeSandboxTightening, false);
+  });
+
+  await test("headless refuses strict resume before spawn and reaps at the earlier deadline", { timeout: 10_000 }, fixture(async root => {
+    let resolutions = 0;
+    const engine = new UniversalHeadlessEngine({ id: "local-fixture", protocol: "headless", args: ["-e", "setTimeout(() => {}, 8000)"] },
+      () => { resolutions++; return { command: process.execPath }; });
+    const before = processBudget.getStats().ephemeralActive;
+    try {
+      await assert.rejects(run(engine, root, "continue", { requireResume: true, existingSessionId: "old" }),
+        error => error.sessionResumeFailed === true);
+      assert.equal(resolutions, 0);
+      await assert.rejects(run(engine, root, "hang", { timeoutMs: 6000, absoluteTimeoutMs: 160 }),
+        error => error.isPromptTimeout && /160ms/.test(error.message));
+      assert.equal(engine.activeProcs.size, 0);
+      assert.equal(processBudget.getStats().ephemeralActive, before);
+    } finally { await engine.shutdown(); }
+  }));
+
+  await test("ACP health handshake uses its own child and returns its probe slot", { timeout: 10_000 }, fixture(async root => {
+    const budget = new ProcessBudget({ limit: 1 });
+    const engine = makeAcp(budget);
+    try {
+      await run(engine, root);
+      const [worker] = engine.clients.values();
+      const health = await engine.healthCheck();
+      assert.equal(health.ok, true, health.error);
+      assert.deepEqual([...engine.clients.values()], [worker]);
+      assert.equal(worker.sessions.size, 1);
+      assert.equal(budget.entries.size, 1);
+    } finally { await engine.shutdown(); }
+  }));
 
   await test("DSH unacknowledged prompt deadline destroys child before releasing guard and pending", { timeout: 10_000 }, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "astand-memory-"));

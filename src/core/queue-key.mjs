@@ -39,12 +39,25 @@ export const matchesBill = (row, selected) => {
   const {profile, region} = billParts(selected);
   return (row.profileId || "default") === profile && (!region || zoneOf(row) === region);
 };
+// Sidebar and tray must skip empty readings before pagination, including the tray's four-slot cap.
+export function hasQuotaReading(item) {
+  if (!item || item.displayMode === "none") return false;
+  const windows = Array.isArray(item.windows) ? item.windows : [];
+  if (item.displayMode === "value_only") {
+    return /[0-9]/.test(item.valueText || "") || windows.some(w => Number.isFinite(w?.remaining));
+  }
+  // Older snapshots derive the shape from their windows, as the widget does.
+  const ring = item.displayMode === "single_ring" || item.displayMode === "dual_ring";
+  return windows.some(w => Number.isFinite(w?.remainingPercent) || Number.isFinite(w?.usedPercent) ||
+    (Number.isFinite(w?.remaining) && (!ring || w.limit > 0)));
+}
+
 // The same verified charge account may be visible through several model/CLI aliases.
 // Never add balances, replace one tenant with another, or infer identity from labels.
 export function visibleQueueQuotas(items) {
   const groups = new Map();
   for (const row of items || []) {
-    if (!row.inQueue) continue;
+    if (!row.inQueue || !hasQuotaReading(row)) continue;
     const key = row.chargeGroup || JSON.stringify([row.engineId || row.provider || row.source,
       row.channelId || "",row.profileId || row.accountScope || row.accountLabel || "default",row.region || "default"]);
     const prev = groups.get(key);

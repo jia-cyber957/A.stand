@@ -13,6 +13,7 @@ import {
   countsTowardCircuit,
   failureText,
   hardWallReason,
+  isLocalResourceOrHostFault,
   isQueuedFailure,
   realResetMs,
 } from "./error-classify.mjs";
@@ -62,6 +63,7 @@ export function beginAccountAttempt(store, modelId, accountScope = "") {
     finished = true;
     state.active--;
     try {
+      if (error && isLocalResourceOrHostFault(error)) return;
       const hardWall = hardWallReason(error, failure);
       const transient = countsTowardCircuit(error, failure);
       if (error && !hardWall && !transient) return;

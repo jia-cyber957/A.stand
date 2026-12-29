@@ -22,6 +22,21 @@ export const bundledQuotaDigests = Object.freeze(Object.fromEntries(
   Object.entries(releases).map(([id, [digest]]) => [id, digest]),
 ));
 
+// Localized copy belongs to known package bytes, never to an arbitrary plugin with the same ID.
+const summaries = {
+  "minimax-credits": ["MiniMax 积分", "MiniMax Credits", "复用本机 MiniMax CLI 凭据读取积分余额", "Reuses local MiniMax CLI credentials for credits"],
+  "doubao-quota": ["豆包 CLI 额度", "Doubao CLI Quota", "读取豆包每日免费额度并同步到供应商与托盘", "Reads daily Doubao quota for Providers & tray"],
+  "workbuddy-quota": ["WorkBuddy 双区额度", "WorkBuddy Quota", "按国内 / 国际区隔离读取周期剩余额度", "Reads CN / Global cycle quota with region isolation"],
+  "qoder-quota": ["Qoder 额度补充", "Qoder Quota", "可选手动凭据补充 Qoder 账号额度快照", "Optional manual credentials for Qoder quota"],
+  "codearts-quota": ["华为云 CodeArts 额度", "Huawei CodeArts Quota", "读取包月余量与并发上限", "Reads monthly quota and concurrency"],
+};
+
+export function pluginSummary({ manifest: { id }, digest }) {
+  if (!Object.hasOwn(summaries, id) || !releases[id].includes(digest)) return {};
+  const [nameZh, nameEn, descriptionZh, descriptionEn] = summaries[id];
+  return { nameZh, nameEn, descriptionZh, descriptionEn };
+}
+
 export async function syncBundledPlugins(registry, directory) {
   if (!directory) return;
   for (const [id, [digest, ...previous]] of Object.entries(releases)) {

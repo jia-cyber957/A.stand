@@ -63,7 +63,7 @@ export function normalizeCliConcurrencyLimits(raw) {
   const out = {};
   for (const [rawKey, rawValue] of Object.entries(raw)) {
     const key = typeof rawKey === "string" ? rawKey.trim() : "";
-    if (!key || key.length > 128) continue;
+    if (!key || key.length > 512) continue;
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
     const n = typeof rawValue === "string" && /^\d+$/.test(rawValue.trim())
       ? Number(rawValue.trim())
@@ -372,6 +372,9 @@ function applySettingsPatch(store, patch) {
   }
   if (typeof patch.autoFallbackOnLimit === "boolean") {
     store.settings.autoFallbackOnLimit = patch.autoFallbackOnLimit;
+  }
+  if (typeof patch.memoryProtectionEnabled === "boolean") {
+    store.settings.memoryProtectionEnabled = patch.memoryProtectionEnabled;
   }
   if (typeof patch.asyncBackgroundMode === "boolean") {
     store.settings.asyncBackgroundMode = patch.asyncBackgroundMode;

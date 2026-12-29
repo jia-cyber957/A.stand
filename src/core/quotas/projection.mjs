@@ -2,9 +2,9 @@ import { visibleQueueQuotas, billSlot } from "../queue-key.mjs";
 import { recordChargeIndex, miniRegions } from "../queue-accounts.mjs";
 import { officialQuotaEngine } from "./merge.mjs";
 import os from "node:os";
-import { CLI_MANIFESTS } from "../cli-catalog/manifest.mjs";
+import { listCliAdapters } from "../downstream/catalog.mjs";
 import { quotaCapability } from "../cli-catalog/quotas.mjs";
-import { claudeStatusData } from "./providers/claude.mjs";
+import { passiveProviders } from "./providers/index.mjs";
 import { officialQuotaTargets } from "./targets.mjs";
 import { quotaAccountLabel, quotaScope, quotaSnapshot } from "./schema.mjs";
 import { unifiedQuotaItems } from "./unified.mjs";
@@ -23,15 +23,14 @@ async function passiveRows(store, env, existing) {
   const result = [];
   const home = env.HOME || env.USERPROFILE || os.homedir();
   const custom = Array.isArray(store.settings?.customCliEngines) ? store.settings.customCliEngines : [];
-  for (const { id } of [...CLI_MANIFESTS, ...custom]) {
-    if (!id || id === "antigravity") continue;
+  for (const { id, quota } of listCliAdapters(custom)) {
+    const passive = quota.hasOfficialQuota && passiveProviders[quota.providerId];
+    if (quota.hasOfficialQuota && !passive && !quota.requiresAccountProof) continue;
     const profiles = store.settings?.cliAccountProfiles?.[id] || [];
     for (const p of profiles.length ? profiles : [{ id: "default" }]) {
       if (!p?.id || p.enabled === false || p.defaultAccountUnbound === true) continue;
       if (existing.some(row => row.provider === id && row.profileId === p.id && !row.channelId)) continue;
-      const capability = quotaCapability(id);
-      if (capability.hasOfficialQuota && id !== "claude-code" && id !== "opencode") continue;
-      const data = id === "claude-code" && p.id === "default" ? await claudeStatusData(store.dataDir, home, env) : null;
+      const data = passive && p.id === "default" ? await passive(store.dataDir, home, env) : null;
       result.push(passiveRow(id, profiles, p.id, data));
     }
   }
@@ -74,13 +73,13 @@ export async function projectQuotaDisplay({ store, quotas, plugins }, { tolerate
     pluginRows = []; bindings = [];
   }
   const passive = await passiveRows(store, env, official);
-  const rows = official.map(row => row.provider === "opencode" && !row.accountVerified
+  const rows = official.map(row => quotaCapability(officialQuotaEngine(row)).requiresAccountProof && !row.accountVerified
     ? { ...row, snapshot: { status: "unsupported", displayMode: "none", windows: [] } } : row);
   // The bundled CodeArts plugin has no native counterpart. A passive placeholder
   // must not steal its slot. Multiple profiles require independent identity proof.
-  const available = passive.filter(row => !(row.provider === "codearts" &&
+  const available = passive.filter(row => !(quotaCapability(row.provider).evidence === "plugin_only" &&
     passive.filter(p => p.provider === row.provider).length === 1 && row.profileId === "default" &&
-    pluginRows.some(p => p.id === "codearts-quota" && p.enabled &&
+    pluginRows.some(p => p.id === quotaCapability(row.provider).pluginId && p.enabled &&
       p.snapshots?.some(s => s.engineId === row.provider && s.profileId === row.profileId))));
   const items = unifiedQuotaItems([...rows, ...available], pluginRows, store, {
     bindings, officialTargets: targets,

@@ -1,12 +1,10 @@
 import { outputPreview } from "./acp-base/output.mjs";
-import { spawn } from "node:child_process";
+import { resolveCliBinary } from "../core/downstream/execution.mjs";
 import { ROLE_SPECS } from "../core/constants.mjs";
 import { resolveCliPresetBinary } from "../core/paths.mjs";
 import { normalizeUsage } from "../core/telemetry.mjs";
-import { safeKill, safeKillAll, utf8EnvChecked } from "./base.mjs";
-import { processBudget } from "./acp-base/pool.mjs";
-import { launchForShell, markRateLimitError } from "./universal-acp.mjs";
-
+import { runCliProcess, safeKillAll } from "./base.mjs";
+import { markRateLimitError } from "../core/error-classify.mjs";
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const HEALTH_TIMEOUT_MS = 8_000;
@@ -35,50 +33,32 @@ export function buildHeadlessArgv(template, prompt) {
 }
 
 export class UniversalHeadlessEngine {
+  supportsResume = false;
+
   constructor(descriptor, resolveBinaryFn = resolveCliPresetBinary) {
     this.id = descriptor.id;
     this.descriptor = descriptor;
     this.resolveBinaryFn = resolveBinaryFn;
     // Concurrent turns each own a child process: a single `this.proc` field used to be
     // clobbered by the second spawn, orphaning the first child on interrupt/shutdown.
-    this.activeProcs = new Set();
+    this.activeProcs = new Map();
     this.latestModels = [];
   }
 
   /** Compatibility view for callers that still read a single `proc` field. */
   get proc() {
     let last = null;
-    for (const p of this.activeProcs) last = p;
+    for (const p of this.activeProcs.values()) last = p;
     return last;
   }
 
-  #resolveBinary() {
-    const bin = this.resolveBinaryFn?.(this.descriptor);
-    if (!bin?.command) {
-      throw new Error(
-        `${this.descriptor.labelEn || this.id} CLI is not installed. Install via: ${this.descriptor.installCmd || "(see docs)"}`
-      );
-    }
-    return bin;
-  }
-
-  async runTurn({ cwd, role, sandbox, prompt, model, onActivity, timeoutMs, absoluteTimeoutMs }) {
-    if(sandbox==="read-only") throw new Error("[SANDBOX_UNAVAILABLE] This headless CLI does not implement the requested read-only sandbox.");
+  async runTurn({ cwd, role, sandbox, prompt, model, onActivity, timeoutMs, absoluteTimeoutMs, signal, requireResume }) {
+    if (sandbox === "read-only") throw new Error("[SANDBOX_UNAVAILABLE] This headless CLI does not implement the requested read-only sandbox.");
+    if (requireResume) throw Object.assign(new Error("Headless CLIs cannot resume sessions"), { sessionResumeFailed: true });
     const startedAt = Date.now();
-    const bin = this.#resolveBinary();
+    const bin = resolveCliBinary(this);
     const fullPrompt = buildPrompt(String(prompt || ""), role);
     const args = buildHeadlessArgv(this.descriptor.args, fullPrompt);
-    const launched = launchForShell(bin.command, args, bin.useShell);
-    if (!this.probeOnly) await processBudget.assertRedZoneCapacity();
-    const proc = spawn(launched.command, launched.args, {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      ...(launched.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      env: await utf8EnvChecked(),
-    });
-    this.activeProcs.add(proc);
-    const releaseEphemeral = processBudget.trackEphemeral(this.id, proc);
     let stdout = "";
     let stderr = "";
     let lastEmit = 0;
@@ -96,45 +76,18 @@ export class UniversalHeadlessEngine {
         ...outputPreview(stdout),
       });
     };
-    proc.stdout.setEncoding("utf8");
-    proc.stderr.setEncoding("utf8");
-    proc.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-      emit();
-    });
-    proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-      emit();
-    });
-    emit();
-
-    const limit = Math.max(1000, Number(timeoutMs || absoluteTimeoutMs) || DEFAULT_TIMEOUT_MS);
-    const outcome = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(value);
-      };
-      const timer = setTimeout(() => {
-        const err = new Error(`[${this.id}] headless turn exceeded ${limit}ms`);
-        err.isPromptTimeout = true;
-        finish({ error: err, timedOut: true });
-      }, limit);
-      timer.unref?.();
-      proc.on("error", (err) => finish({ error: err }));
-      proc.on("exit", (code, signal) => finish({ code, signal }));
-    });
-    let stopped = false;
+    let outcome;
     try {
-      stopped = !outcome.timedOut || (await safeKill(proc)).verified;
-    } finally {
-      if (stopped) this.activeProcs.delete(proc);
-      releaseEphemeral();
+      outcome = await runCliProcess(this, {
+        bin, args, cwd, signal, timeoutMs: timeoutMs || absoluteTimeoutMs || DEFAULT_TIMEOUT_MS, absoluteTimeoutMs,
+      }, proc => {
+        proc.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; emit(); });
+        proc.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; emit(); });
+        emit();
+      });
+    } catch (error) {
+      throw markRateLimitError(error, stderr);
     }
-
-    if (outcome.error) throw markRateLimitError(outcome.error, stderr);
     if (outcome.code !== 0) {
       const err = new Error(
         `[${this.id}] headless CLI exited with code ${outcome.code}${outcome.signal ? ` (${outcome.signal})` : ""}: ${oneLine(stderr, 400)}`
@@ -170,28 +123,15 @@ export class UniversalHeadlessEngine {
 
   async healthCheck() {
     const startedAt = Date.now();
-    let proc = null;
-    let timer = null;
     try {
-      const bin = this.#resolveBinary();
-      const launched = launchForShell(bin.command, ["--version"], bin.useShell);
-      proc = spawn(launched.command, launched.args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        ...(launched.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        env: await utf8EnvChecked(),
+      let out = "";
+      const result = await runCliProcess(this, {
+        bin: resolveCliBinary(this), args: ["--version"], timeoutMs: HEALTH_TIMEOUT_MS,
+      }, proc => {
+        proc.stdout.setEncoding("utf8").on("data", chunk => { if (out.length < 256) out += chunk; });
+        proc.stderr.resume();
       });
-      const result = await new Promise((resolve, reject) => {
-        let out = "";
-        timer = setTimeout(() => reject(new Error(`[${this.id}] --version timeout`)), HEALTH_TIMEOUT_MS);
-        timer.unref?.();
-        proc.stdout.on("data", (chunk) => {
-          out += chunk.toString();
-        });
-        proc.on("error", reject);
-        proc.on("exit", (code) => resolve({ code, out }));
-      });
-      const version = String(result.out || "").trim().split(/\r?\n/)[0]?.slice(0, 80) || "";
+      const version = out.trim().split(/\r?\n/)[0]?.slice(0, 80) || "";
       return {
         ok: result.code === 0 && Boolean(version),
         latencyMs: Date.now() - startedAt,
@@ -200,16 +140,14 @@ export class UniversalHeadlessEngine {
       };
     } catch (err) {
       return { ok: false, latencyMs: Date.now() - startedAt, version: "", error: err?.message || String(err) };
-    } finally {
-      if (timer) clearTimeout(timer);
-      if (proc) await safeKill(proc).catch(() => {});
     }
   }
 
   async interruptTurn() {
-    const result = await safeKillAll([...this.activeProcs]);
+    const children = [...this.activeProcs.values()];
+    const result = await safeKillAll(children);
     // Keep every process whose exit could not be verified so a later shutdown can retry it.
-    if (result.verified) this.activeProcs.clear();
+    if (result.verified) for (const proc of children) this.activeProcs.delete(proc);
     return result;
   }
 

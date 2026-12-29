@@ -1,10 +1,14 @@
-import { offeredFallback, sameTarget, routeLabel, fallbackNotice, safeRefusal } from "./api-fallback.mjs";
+import { releaseJobWriters } from "./admission.mjs";
+import { offeredFallback, sameTarget, routeLabel, fallbackNotice, canReplayFailure, tierTarget } from "./api-fallback.mjs";
 import { runMounted } from "../../engines/gateway/mount.mjs";
-import fs from "node:fs";
+import { appendJobLog } from "../store/job-files.mjs";
 import { classifyChannelFailure, turnDiagnostic } from "../model-cooldown.mjs";
+import { isBadRequestError, isLocalResourceOrHostFault } from "../error-classify.mjs";
+import { isModelChannelEnabled, isModelEnabledForDispatch } from "../store/models.mjs";
+import { isEngineUpgrading } from "../cli-install/upgrade-lock.mjs";
 import { swapDoubaoAccountVault } from "../cli-profiles.mjs";
 import { describeDispatchFailure } from "./dispatch.mjs";
-import { modelCooldown } from "./cli-account-rotation.mjs";
+import { modelCooldown, modelHasRunnableAccount } from "./cli-account-rotation.mjs";
 import { buildLocalHandoffBrief } from "./handoff-brief.mjs";
 import { attachTurnSigToJob } from "./job-activity.mjs";
 import { applyTurn1CustomRules, applyTurn1IsolationGuard, buildSoftSteerPrompt } from "./prompt.mjs";
@@ -28,9 +32,10 @@ async function takeSoftSteer(job) {
 export function createAskTurnMethods(ops) {
   return {
     async runAskTurn({
-      job, wt, wsKey, repoKey, jobId, role, model, cleanRequestedSid, requestedExisting,
-      gitRepo, prompt, effectiveCwd, effort, roleCfg, effectiveSandbox, worktreeHint, checkpoint,
+      job, wt, jobId, role, model, cleanRequestedSid, requestedExisting,
+      prompt, effectiveCwd, effort, roleCfg, effectiveSandbox, worktreeHint, checkpoint,
       explicitTitle, sessionTitle, cleanSlot, consent, dispatchRevision, disposable = false,
+      allowQueueFailover = false,
     }) {
       let terminalStatus = "failed";
       let terminalError = "Unknown subagent execution error";
@@ -39,6 +44,7 @@ export function createAskTurnMethods(ops) {
         let engine = ops(this).getEngine(engineId);
         if (!engine) throw new Error(`Engine ${engineId} is unavailable.`);
         let accountScope = model.mounted ? "" : engine.currentAccountScope?.();
+        const triedEntries = new Set([model.queueKey || model.id]);
         job.quotaTarget = { engine: engineId, channelId: model.channelId, profileId: "default" };
         let roundPrompt = prompt;
         let handoffNote = job.fallbackChain?.at(-1)?.kind === "tier-api" ? fallbackNotice(job) : "";
@@ -87,7 +93,9 @@ export function createAskTurnMethods(ops) {
                 if (job.status !== "running" || job.interruptRequested) throw new Error("Interrupt requested");
               },
               isAttemptCurrent: () => job.status === "running" && !job.interruptRequested && !job.softSteer && !sessionMismatch,
-              mayReplay: error => (!observed || (!hadActivity && error?.emptyQuotaRefusal===true)) && !job.interruptRequested && !job.softSteerRounds,
+              mayReplay: error => (!observed || (!hadActivity && error?.emptyQuotaRefusal === true)) &&
+                !error?.partialText && error?.turnStarted !== true && dispatchRevision === this.store.settings?.strategyRevision &&
+                !job.interruptRequested && !job.softSteerRounds,
         onProfileSelected: (profileId) => { job.quotaTarget.profileId = profileId; },
               onAccountFailure: (profileId, kind) => {
                 const quotaModel = { engine: engineId, channelId: model.channelId };
@@ -127,7 +135,7 @@ export function createAskTurnMethods(ops) {
                   originalPrompt: roundPrompt, fromLabel, reason, activities: job.activities, cwd: effectiveCwd,
                   lastOutput: job.activities.filter(({ kind }) => kind === "output").at(-1)?.detail,
                 });
-                fs.appendFileSync(job.logPath, `\n[Same-model account handoff]\n${brief}\n`, "utf8");
+                appendJobLog(job.logPath, `\n[Same-model account handoff]\n${brief}\n`);
                 const logPath = ops(this).exportHandoffLog(job);
                 const notice = `The previous account stopped (${rotation?.reason || channelFailureLabel(classifyChannelFailure(error))}). ` +
                   `Its task log is at ${logPath}. Read it to recover context for the original continuation request above.`;
@@ -143,6 +151,7 @@ export function createAskTurnMethods(ops) {
             }
             settleAccount = this.modelCooldowns.beginTurn(model, engine, accountScope);
             const res = model.mounted ? await runMounted(job,this.store,turnOptions) : await engine.runTurn(turnOptions);
+            observed = true; // A post-processing failure must never rerun a completed turn.
 
             if (job.status !== "running") return;
             if (expectedSessionId && (sessionMismatch || res.sessionId !== expectedSessionId)) {
@@ -330,8 +339,8 @@ export function createAskTurnMethods(ops) {
               return;
             }
             const channelFailure = classifyChannelFailure(err);
-            const memoryPressure = err?.code === "SYSTEM_MEMORY_PRESSURE";
-            if (!memoryPressure && !job.teardownUnverified && !sessionMismatch) {
+            const localFault = isLocalResourceOrHostFault(err);
+            if (!localFault && !job.teardownUnverified && !sessionMismatch) {
               job.failureClass = this.modelCooldowns.recordFailure(model, channelFailure, err, engine, accountScope, settleAccount);
               // Refresh exactly the account that failed. `job.quotaTarget.profileId` is the profile
               // the rotation proxy actually selected, never a hard-coded "default".
@@ -343,12 +352,15 @@ export function createAskTurnMethods(ops) {
               }
             }
             let guard = "";
-            if (consent && (channelFailure === "quota" || channelFailure === "rate_limit")) {
+            const quotaFailure = channelFailure === "quota" || channelFailure === "rate_limit";
+            const canReplay = !cleanRequestedSid && !checkpoint && !sessionMismatch && roundFirstTurn &&
+              !roundSessionId && !observed && dispatchRevision === this.store.settings?.strategyRevision &&
+              !isBadRequestError(err) && canReplayFailure(err, job, quotaFailure);
+            if (consent && quotaFailure) {
               const status = Number(err.status ?? err.statusCode ?? err.response?.status);
               const limited = status === 429 ? job.quotaTarget.profileId : undefined;
               const target = offeredFallback(this.store,model,limited);
-              if (sameTarget(consent,target) && dispatchRevision === this.store.settings.strategyRevision &&
-                  !sessionMismatch && roundFirstTurn && !roundSessionId && safeRefusal(err,observed,job)) {
+              if (canReplay && sameTarget(consent,target)) {
                 const nextEngine = ops(this).getEngine(target.engine);
                 if (nextEngine) {
                   Object.assign(job, routeLabel(model,target), { engine:target.engine, modelId:target.id,
@@ -363,6 +375,66 @@ export function createAskTurnMethods(ops) {
                 }
               }
               guard = "\n[API_FALLBACK_NOT_REPLAYED] 无法确认未执行，或仍有可用账号、渠道/策略已变。请核对活动与文件后只派剩余步骤。";
+            }
+            // #77: When a fresh, non-pinned turn fails before observing any side effects, automatically
+            // walk down the role queue to the next healthy, policy-compliant candidate.
+            if (canReplay && allowQueueFailover && this.store.settings.autoFallbackOnLimit !== false) {
+              const liveQueue = (this.store.getRoleConfig(role).queue || [])
+                .filter((cand) => isModelEnabledForDispatch(this.store, cand));
+              const currentKey = model.queueKey || model.id;
+              const currentIdx = liveQueue.findIndex((cand) => (cand.queueKey || cand.id) === currentKey);
+              const orderedNext = currentIdx >= 0 ? liveQueue.slice(currentIdx + 1) : liveQueue;
+              let switched = false;
+              for (const cand of orderedNext) {
+                const candKey = cand.queueKey || cand.id;
+                if (triedEntries.has(candKey)) continue;
+                if (!isModelChannelEnabled(this.store, cand)) continue;
+                if (!modelHasRunnableAccount(this.store, cand)) continue;
+                if (modelCooldown(this.store, cand)) continue;
+                if ((cand.mode !== "api" || cand.mounted) && isEngineUpgrading(cand.engine)) continue;
+                const nextEngine = ops(this).getEngine(cand.engine);
+                if (!nextEngine) continue;
+                const nextReservation = ops(this).reserveCliBucket(cand);
+                if (nextReservation.blocked) continue;
+                const prevName = job.modelDisplayName || model.name || model.id;
+                const nextName = ops(this).displayModelName(cand);
+                job.fallbackChain = [
+                  ...(Array.isArray(job.fallbackChain) ? job.fallbackChain : []),
+                  {
+                    kind: "queue-failover",
+                    fromEngine: engineId,
+                    fromModelName: model.modelName || model.name || model.id,
+                    fromModelId: model.id,
+                    toEngine: cand.engine,
+                    toModelName: cand.modelName || cand.name || cand.id,
+                    toModelId: cand.id,
+                    ...(cand.channelId && { channelId: cand.channelId }),
+                    reason: diagnostic,
+                  },
+                ];
+                job.engine = cand.engine;
+                job.modelId = cand.id;
+                job.modelDisplayName = nextName;
+                job.channelName = cand.channelName || "";
+                job.concurrencyBucket = nextReservation.bucket.key;
+                if (cand.channelId) job.channelId = cand.channelId; else delete job.channelId;
+                if (cand.queueKey) job.queueKey = cand.queueKey; else delete job.queueKey;
+                if (cand.selectedBillingId) job.accountProfileId = cand.selectedBillingId; else delete job.accountProfileId;
+                job.quotaTarget = { engine: cand.engine, channelId: cand.channelId, profileId: cand.selectedBillingId || "default" };
+                nextReservation.release();
+                handoffNote = `queue failover · ${prevName} → ${nextName}`;
+                ops(this).recordActivity(job, { type: "fallback", kind: "fallback", status: "done", summary: handoffNote, detail: diagnostic });
+                ops(this).writeStatusSnapshot(job, { force: true });
+                triedEntries.add(candKey);
+                model = cand;
+                engine = nextEngine;
+                engineId = cand.engine;
+                accountScope = cand.mounted ? "" : nextEngine.currentAccountScope?.();
+                consent = tierTarget(this.store, cand);
+                switched = true;
+                break;
+              }
+              if (switched) continue;
             }
             const failure = await describeDispatchFailure(this, {
               role, model, reason: diagnostic, resumed: Boolean(cleanRequestedSid),
@@ -389,9 +461,7 @@ export function createAskTurnMethods(ops) {
           ops(this).saveJobOutput(job);
           ops(this).writeStatusSnapshot(job, { force: true });
         }
-        for (const key of [wsKey, repoKey]) {
-          if (this.activeWriters.get(key) === jobId) this.activeWriters.delete(key);
-        }
+        releaseJobWriters(this.activeWriters, job);
         for (const w of job.waiters) w();
         job.waiters = [];
       }

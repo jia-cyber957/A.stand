@@ -13,7 +13,8 @@ const { setState, ui } = await import("../src/desktop-ui/core/ui-state.js");
 const { renderProvidersPage } = await import("../src/desktop-ui/pages/providers/providers-view.js");
 const { createSseConnection } = await import("../src/desktop-ui/core/sse-connection.js");
 
-const row = (id, mode, profileId = "default") => ({ provider: id, engineId: id, profileId, displayMode: mode });
+const row = (id, mode, profileId = "default") => ({ provider: id, engineId: id, profileId, displayMode: mode,
+  windows: mode === "none" ? [] : [mode === "value_only" ? { remaining: 2.5, unit: "USD" } : { remainingPercent: 70 }] });
 const baseState = () => ({
   engines: Object.fromEntries(["amp", "qoder", "qoder-cn", "doubao", "opencode"]
     .map((id) => [id, { installed: true, status: "ready" }])),
@@ -74,6 +75,52 @@ test("a real login, unbind or role queue update changes group; quota alone canno
   html = renderProvidersPage();
   assert.deepEqual(grid(html, "queue"), []);
   assert.ok(grid(html, "signed-without-quota").includes("opencode"));
+});
+
+test("a queued DSH channel needs no official login, counts each enabled model once and shows its own balance", () => {
+  const state = baseState();
+  const id = "deepseek-harness";
+  state.engines[id] = { installed: true };
+  state.settings.channels = [
+    { id: "api", enabled: true, models: [{ id: "custom-a" }, { id: "custom-b" }] },
+    { id: "disabled", enabled: false, models: [{ id: "custom-c" }] },
+  ];
+  state.dshModels = [
+    { id: "dsh:p:m", channelId: "dsh:p", isDefault: true },
+    { id: "dsh:a:m", channelId: "dsh:a", authType: "account" },
+  ];
+  state.dshChannels = [{ id: "dsh:p", models: [{ id: "dsh:p:m" }] }];
+  state.settings.roles.oracle = { queue: ["slot:default:-:custom-a", "custom-c"] };
+  state.settings.roles.hephaestus = { queue: ["custom-a", "dsh:p:m"] };
+  setState(state);
+  ui.quotaItems = [{ engineId: id, channelId: "api", profileId: "api", displayMode: "value_only",
+    accountLabel: "vault@example.com", valueText: "¥42.8", windows: [{ remaining: 42.8, unit: "CNY" }] }];
+  const html = renderProvidersPage();
+  assert.deepEqual(grid(html, "queue"), [id]);
+  const card = html.split('data-pv-node="card:deepseek-harness"')[1].split("</article>")[0];
+  assert.match(card, /4 models/);
+  assert.match(card, /2 queued via API/);
+  assert.match(card, /¥42.8/);
+  assert.doesNotMatch(card, /qw-circle|qw-track|data-pv-drag/);
+  state.settings.roles = { oracle: { queue: ["custom-c", "via:codex:custom-a"] } };
+  state.cliAccounts[id] = { loggedIn: true };
+  assert.deepEqual(grid(renderProvidersPage(), "queue"), []);
+});
+
+test("signed providers without readings have one clean row, including in the queue", () => {
+  const state = baseState();
+  state.settings.roles.oracle = { queue: ["cli:opencode:test"] };
+  state.cliAccountProfiles.doubao = [{ id: "default" }, { id: "backup", loggedIn: true }];
+  setState(state);
+  ui.quotaItems = [{ engineId: "amp", displayMode: "value_only", valueText: "$2.50" }];
+  const html = renderProvidersPage();
+  assert.match(html, /Signed in · No Quota API/);
+  assert.match(html, /2 accounts/);
+  for (const id of ["opencode", "doubao"]) {
+    const card = html.split(`data-pv-node="card:${id}"`)[1].split("</article>")[0];
+    assert.match(card, /data-quota="no"/);
+    assert.doesNotMatch(card, /qw-circle|qw-initial|pv-account-row|pv-source-badge/);
+  }
 });
 
 test("account authority ignores labels/order; new backup preserves old default; switch and unbind change authority", () => {

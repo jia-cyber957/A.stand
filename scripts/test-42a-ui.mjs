@@ -4,6 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { renderQuotaMarkCell } from "../src/desktop-ui/core/queue-quota.js";
 import { queueQuotaItems } from "../src/desktop-ui/core/quota-select.js";
 import { computePickerPlacement, computePickerShiftLeft } from "../src/desktop-ui/core/quota-tip-clamp.js";
 import { renderQuotaWidget, quotaExpiryText } from "../src/desktop-ui/core/quota-widget.js";
@@ -14,7 +15,7 @@ import { createActivityActions } from "../src/desktop-ui/pages/activity/actions.
 
 /**
  * #42a — unified single-ring quota widget, queue dedupe, picker placement, effort tiers,
- * plugin scheme-A cards + special-risk confirmation, activity diagnostic entry.
+ * plugin list, drawer and local import, activity diagnostic entry.
  */
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -92,9 +93,43 @@ test("queue quota dedupes identical effective account+region across both roles",
     { engineId: "codex", profileId: "profile-a", region: "global", inQueue: true },
     { engineId: "amp", profileId: "default", region: "default", inQueue: false },
   ];
+  ui.quotaItems = ui.quotaItems.map(item => ({ ...item, displayMode: "single_ring", windows: [{ remainingPercent: 0 }] }));
+  ui.quotaItems.unshift({ engineId: "junie", inQueue: true, displayMode: "none" },
+    { engineId: "amp", inQueue: true, displayMode: "value_only", windows: [] });
   const items = queueQuotaItems();
   assert.equal(items.length, 3);
   assert.deepEqual(items.map((i) => `${i.profileId}/${i.region}`), ["default/global", "default/cn", "profile-a/global"]);
+});
+
+test("sidebar and tray share the same masked mark, amount and tooltip, without a fake ring", () => {
+  useState();
+  const wallet = { engineId: "amp", displayMode: "value_only", accountLabel: "private@example.com",
+    valueText: "$2.50", windows: [{ unit: "USD", remaining: 2.5 }] };
+  const previous = { privacyMask: ui.privacyMask, trayMode: ui.trayMode };
+  try {
+    ui.privacyMask = true;
+    ui.trayMode = false;
+    const side = renderQuotaMarkCell(wallet);
+    ui.trayMode = true;
+    const tray = renderQuotaMarkCell(wallet);
+    assert.equal(side.slice(side.indexOf(">") + 1, side.lastIndexOf("</")), tray.slice(tray.indexOf(">") + 1, tray.lastIndexOf("</")));
+    for (const html of [side, tray]) {
+      assert.ok(html.includes('class="qw-value">$2.50</span>'));
+      assert.match(html, /qw-mark.*qw-has-portal-tip/);
+      assert.doesNotMatch(html, /qw-rings|qw-track|private@example/);
+    }
+    ui.privacyMask = false;
+    assert.match(renderQuotaMarkCell(wallet), /private@example/);
+    const buddy = { ...wallet, engineId: "codebuddy" };
+    setState({ settings: { lang: "zh" }, cliEnginesMeta: { codebuddy: { labelZh: "CodeBuddy CLI" } } });
+    ui.trayMode = false;
+    const consoleMark = renderQuotaMarkCell(buddy);
+    setState({ settings: { lang: "zh" } });
+    ui.trayMode = true;
+    for (const html of [consoleMark, renderQuotaMarkCell(buddy)]) {
+      assert.match(html, /qw-tip-head">CodeBuddy · private@example/);
+    }
+  } finally { Object.assign(ui, previous); }
 });
 
 test("picker placement flips up near the bottom and un-clips the left edge", { timeout: TIMEOUT }, () => {
@@ -159,69 +194,105 @@ function fakePlugin(overrides = {}) {
   };
 }
 
-async function pluginsFixture(rows) {
-  let renders = 0;
+async function pluginsFixture(rows, request = () => { throw Error("Unexpected request"); }) {
+  const ui = { modal: null };
+  const messages = [];
   const view = createPluginsView({
-    api: async (p) => {
-      if (p === "/api/plugins") return { plugins: rows };
-      throw new Error(`unexpected ${p}`);
-    },
-    schedule: () => { renders += 1; },
-    ui: { modal: null },
-    openModal: (m) => { view._modal = m; },
-    closeModal: () => {},
-    showError: () => {},
-    showToast: () => {},
+    api: async (path, opts) => path === "/api/plugins" ? { plugins: rows } : request(path, opts?.body),
+    schedule() {}, ui, openModal: modal => { ui.modal = modal; }, closeModal: () => { ui.modal = null; },
+    showError: (_, err) => { throw err; }, showToast: (text, kind) => messages.push({ text, kind }),
   });
   view.syncPage("plugins");
-  await new Promise((r) => setTimeout(r, 20));
-  return view;
+  await view.handleAction("plugin-retry", { dataset: {} });
+  const click = (action, dataset = {}) => view.handleAction("plugin-" + action, { dataset });
+  return { view, ui, click, messages };
 }
 
-test("plugins page renders scheme-A compact cards; pending update is reviewed, never auto-applied", { timeout: TIMEOUT }, async () => {
-  const pending = fakePlugin({
-    id: "p2", name: "CodeArts 额度", version: "0.9.4", sourceBound: true,
-    pendingUpdate: { version: "0.9.5", addedDomains: ["billing.example.com"], addedPermissions: [] },
-  });
-  const bound = fakePlugin({ sourceBound: true });
-  const view = await pluginsFixture([bound, pending]);
+test("plugins use one status per row and keep credentials, sources and diagnostics in the masked drawer", { timeout: TIMEOUT }, async () => {
+  useState();
+  const local = fakePlugin({ sourceBound: true, sourcePath: "/local/<folder>",
+    snapshots: [{ accountLabel: "private@example.com" }], pendingUpdate: { version: "1.3.0" },
+    credentials: [{ id: "token", label: "Token", fileExtension: ".info" }, { id: "internal", internal: true }],
+    authorization: true, authorizationOptions: [{ id: "cn", label: "CN" }, { id: "global", label: "Global" }] });
+  const { view, ui, click } = await pluginsFixture([local, fakePlugin({ id: "p2", enabled: false }), fakePlugin({ id: "p3" })]);
   const html = view.renderPage();
-  assert.match(html, /plugin-grid-a/);
-  assert.match(html, /plugin-card-a needs-review|class="card pad plugin-card-a disabled needs-review"|needs-review/);
-  assert.match(html, /复核更新/);
-  assert.match(html, /已绑定源目录/);
-  assert.doesNotMatch(html, /card-list/, "old vertical long list is gone");
-  assert.doesNotMatch(html, /查看权限/, "expanded-only controls stay folded by default");
-
-  // Expand the pending card: sync/review + test + uninstall become reachable, snapshot bars show.
-  await view.handleAction("plugin-expand", { dataset: { plugin: "p2" } });
-  const expanded = view.renderPage();
-  assert.match(expanded, /复核并同步/);
-  assert.match(expanded, /plugin-fold-panel/);
-  assert.match(expanded, /billing\.example\.com|api\.kimi\.com/);
+  assert.equal(html.match(/class="plugin-row/g).length, 3);
+  assert.equal(html.match(/class="plugin-pill/g).length, 3);
+  assert.equal(html.match(/data-action="plugin-quick-auth"/g).length, 1);
+  assert.match(html, /需浏览器授权/);
+  assert.match(html, /未启用/);
+  assert.match(html, /自动复用 CLI/);
+  assert.doesNotMatch(html, /插件凭据|待复核|plugin-review|plugin-test|plugin-remove|progressbar|api.kimi|private@example|MIT/);
+  await click("quick-auth", { plugin: "p1" });
+  assert.equal(ui.modal.form, "authorize");
+  assert.match(view.renderModal(ui.modal), /data-option="cn".*data-option="global"/s);
+  await click("manage", { plugin: "p1" });
+  const drawer = view.renderModal(ui.modal);
+  for (const part of ["plugin-drawer", "private@example.com", "api.kimi.com", "&lt;folder&gt;", "plugin-sync", "plugin-test", "plugin-remove", "plugin-import-secret"]) assert.ok(drawer.includes(part), part);
+  assert.doesNotMatch(drawer, /plugin-secret-internal|<folder>/);
+  ui.privacyMask = true;
+  assert.doesNotMatch(view.renderModal(ui.modal), /private@example/);
+  local.accountLabels = ["private@example.com"];
+  local.authorizationOptions = [{ id: "slot-1", label: "private@example.com" }];
+  assert.doesNotMatch(view.renderModal(ui.modal), /private@example/);
+  assert.match(view.renderModal(ui.modal), /账号 1/);
+  local.authorization = false;
+  local.lastError = { code: "credential_expired" };
+  assert.match(view.renderPage(), /需配置凭据/);
+  assert.doesNotMatch(view.renderPage(), /plugin-quick-auth/);
 });
 
-test("plugin confirm modal: special-risk second checkbox only when the server preview requires it", { timeout: TIMEOUT }, async () => {
-  const view = await pluginsFixture([fakePlugin()]);
-  const manifest = fakePlugin();
-  const normal = view.renderModal({
-    type: "plugin", form: "import", key: 1, pending: false, error: "",
-    preview: { previewToken: "t1", plugin: manifest },
+test("folder and zip use one import action, special grants require an explicit click and no checkbox", { timeout: TIMEOUT }, async t => {
+  const original = globalThis.document;
+  const field = { value: "" };
+  globalThis.document = { getElementById: () => field };
+  t.after(() => { if (original) globalThis.document = original; else delete globalThis.document; });
+  const requests = [];
+  const { view, ui, click } = await pluginsFixture([], (url, data) => {
+    requests.push([url, data]);
+    if (url.endsWith("pick-path")) return { path: data.kind === "zip" ? "/qa.zip" : "/qa" };
+    if (url.endsWith("preview")) return { previewToken: data.path, plugin: fakePlugin({ crossCli: true }), requiresSpecialConfirmation: data.path.endsWith(".zip") };
+    assert.equal(url, "/api/plugins/install");
+    return { ok: true };
   });
-  assert.match(normal, /id="plugin-consent"/);
-  assert.doesNotMatch(normal, /plugin-consent-special/);
+  for (const kind of ["folder", "zip"]) {
+    await click("import");
+    assert.doesNotMatch(view.renderModal(ui.modal), /checkbox|plugin-preview|plugin-review/);
+    await click("pick", { kind });
+    await click("install");
+    if (kind === "zip") {
+      assert.match(view.renderModal(ui.modal), /跨 CLI 访问/);
+      assert.equal(requests.at(-1)[0], "/api/plugins/preview");
+      await click("approve");
+    }
+    assert.equal(ui.modal, null);
+    assert.deepEqual(requests.at(-1), ["/api/plugins/install", { previewToken: field.value, confirmed: true,
+      ...(kind === "zip" && { confirmedSpecial: true }) }]);
+  }
+});
 
-  const special = view.renderModal({
-    type: "plugin", form: "review", key: 2, pending: false, error: "", isUpdate: true,
-    preview: {
-      previewToken: "t2", requiresSpecialConfirmation: true,
-      pendingUpdate: { version: "2.0.0", addedDomains: ["billing.example.com"], addedPermissions: ["credentials:other-cli"] },
-      plugin: { ...manifest, version: "2.0.0" },
-    },
+test("sync reports failures, directly updates normal packages and asks only for actual permission increases", { timeout: TIMEOUT }, async () => {
+  const requests = [];
+  let results = [{ id: "p1", status: "error" }];
+  const { view, click, ui, messages } = await pluginsFixture([fakePlugin({ sourceBound: true })], (path, data) => {
+    requests.push([path, data]);
+    if (path.endsWith("/sync")) return { results };
+    if (path.endsWith("/preview")) return { plugin: fakePlugin(), previewToken: "candidate", requiresSpecialConfirmation: true,
+      addedDomains: ["billing.example.com"], addedPermissions: ["credential:bill"], isUpdate: true };
+    return { ok: true };
   });
-  assert.match(special, /id="plugin-consent-special"/);
-  assert.match(special, /billing\.example\.com/);
-  assert.match(special, /确认更新并同步/);
+  await click("sync", { plugin: "p1" });
+  assert.equal(messages.at(-1).kind, "error");
+  results = [{ id: "p1", status: "updated" }];
+  await click("sync-all");
+  assert.equal(requests.length, 2);
+  assert.equal(ui.modal, null);
+  results = [{ id: "p1", status: "pending" }];
+  await click("sync-all");
+  assert.match(view.renderModal(ui.modal), /billing.example.com.*credential:bill/s);
+  assert.equal(requests.at(-1)[0], "/api/plugins/preview");
+  await click("approve");
+  assert.deepEqual(requests.at(-1), ["/api/plugins/install", { previewToken: "candidate", confirmed: true, confirmedSpecial: true }]);
 });
 
 test("activity exception card exposes the redacted diagnostic via the existing toggle action", { timeout: TIMEOUT }, () => {

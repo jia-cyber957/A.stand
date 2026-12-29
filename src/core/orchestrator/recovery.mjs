@@ -1,11 +1,10 @@
-import fs from "node:fs";
 import path from "node:path";
 import { normalizeWorkspaceKey } from "../paths.mjs";
 import { sanitizeHandoffText } from "../gatekeeper.mjs";
 import { idempotencyIndexKey, sanitizeConversationId } from "./admission.mjs";
 import { RECOVER_ACTION_TEXT_MAX, lastMeaningfulAction } from "./job-activity.mjs";
 import { CRASH_RECOVERY_ERROR, MANUAL_STOP_ERROR, isManualStop } from "./job-lifecycle.mjs";
-import { writeAtomicJson } from "./job-persistence.mjs";
+import { hasJobOutput, recentJobIds, recoverInterruptedJob, retainedSnapshots } from "../store/job-files.mjs";
 
 const RECOVER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const RECOVER_SCAN_LIMIT = 500;
@@ -26,45 +25,19 @@ export function createRecoveryMethods(ops) {
     private: {
       // Startup crash detection: any snapshot still "running" under another PID belongs to a host that died.
       recoverOrphanedJobs() {
-        const jobsDir = path.join(this.store.dataDir, "jobs");
-        let names = [];
-        try {
-          names = fs.readdirSync(jobsDir).filter((n) => n.endsWith(".status.json"));
-        } catch {
-          return;
-        }
         const days = this.store.settings.retentionDays;
-        const cutoff = days && days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : 0;
-        for (const name of names) {
-          const filePath = path.join(jobsDir, name);
-          let snap;
-          try {
-            if (cutoff) {
-              const st = fs.statSync(filePath);
-              if (st.mtimeMs < cutoff) continue;
-            }
-            snap = JSON.parse(fs.readFileSync(filePath, "utf8"));
-          } catch {
-            continue;
-          }
-          if (!/^[a-zA-Z0-9_-]{3,48}$/.test(snap?.jobId || "") || name !== `${snap.jobId}.status.json`) continue;
+        const cutoff = days > 0 ? Date.now() - days * 86_400_000 : 0;
+        for (const snap of retainedSnapshots(this.store, cutoff)) {
           if (typeof snap.idempotencyKey === "string" && snap.idempotencyKey && typeof snap.idempotencyScope === "string") {
             this.idempotencyJobs.set(idempotencyIndexKey(snap), snap.jobId);
           }
           if (snap.status !== "running" || !snap.pid || isProcessAlive(snap.pid) || this.jobs.has(snap.jobId)) continue;
           const manual = isManualStop(snap);
-          const finishedAt = Number(snap.updatedAt) || Date.now();
-          const recovered = {
-            ...snap,
-            status: "interrupted",
-            finishedAt,
-            updatedAt: Date.now(),
-            error: manual ? MANUAL_STOP_ERROR : CRASH_RECOVERY_ERROR,
-            hostInterrupted: !manual,
-            ...(manual && { stopReason: "manual_stop" }),
-            elapsedSec: Number(((finishedAt - (Number(snap.startedAt) || finishedAt)) / 1000).toFixed(1)),
-          };
-          const diskTimeline = ops(this).readJobEvents(recovered.jobId);
+          const { snapshot: recovered, prompt, activities } = recoverInterruptedJob(this.store, snap, {
+            manual, error: manual ? MANUAL_STOP_ERROR : CRASH_RECOVERY_ERROR,
+            readLegacyLog: ops(this).readLegacyLog,
+          });
+          const { finishedAt } = recovered;
           const job = {
             jobId: recovered.jobId,
             role: recovered.role || "oracle",
@@ -91,8 +64,9 @@ export function createRecoveryMethods(ops) {
             worktreeNotice: recovered.worktreeNotice,
             idempotencyKey: recovered.idempotencyKey,
             idempotencyScope: recovered.idempotencyScope,
-            promptPreview: diskTimeline?.prompt || "",
-            activities: diskTimeline?.activities || ops(this).readLegacyLog(recovered.jobId)?.activities || [],
+            promptPreview: prompt,
+            taskSummary: prompt.slice(0, 1200),
+            activities,
             result: null,
             error: recovered.error,
             ...(recovered.stopReason && { stopReason: recovered.stopReason }),
@@ -101,12 +75,6 @@ export function createRecoveryMethods(ops) {
             dismissed: false,
             waiters: [],
           };
-          if (!job.taskSummary) job.taskSummary = job.promptPreview.slice(0, 1200);
-          for (const activity of job.activities) {
-            if (activity.status === "running") activity.status = "interrupted";
-          }
-          ops(this).saveJobEvents(job);
-          try { writeAtomicJson(filePath, recovered); } catch {}
           this.jobs.set(job.jobId, job);
         }
       },
@@ -133,8 +101,7 @@ export function createRecoveryMethods(ops) {
 
       readHandoffJob(jobId) {
         if (!/^[a-zA-Z0-9_-]{3,48}$/.test(String(jobId || ""))) return null;
-        let snap;
-        try { snap = JSON.parse(fs.readFileSync(ops(this).statusPath(jobId), "utf8")); } catch { return null; }
+        const snap = ops(this).readJobSnapshot(jobId);
         if (!snap || snap.jobId !== jobId) return null;
         const cutoff = Date.now() - RECOVER_WINDOW_MS;
         // For an orphan, use the time it actually stopped rather than when startup rewrote it.
@@ -157,20 +124,8 @@ export function createRecoveryMethods(ops) {
 
       // Recovery is only called on demand. Avoid reading out-of-window status files.
       scanRecentJobs({ cwd, conversationId }) {
-        const dir = path.join(this.store.dataDir, "jobs");
-        const cutoff = Date.now() - RECOVER_WINDOW_MS;
-        let names;
-        try { names = fs.readdirSync(dir); } catch { return []; }
-        const recent = [];
-        for (const name of names) {
-          if (!name.endsWith(".status.json")) continue;
-          try {
-            const mtime = fs.statSync(path.join(dir, name)).mtimeMs;
-            if (mtime >= cutoff) recent.push({ id: name.slice(0, -12), mtime });
-          } catch {}
-        }
-        return recent.sort((a, b) => b.mtime - a.mtime).slice(0, RECOVER_SCAN_LIMIT)
-          .map(({ id }) => ops(this).readHandoffJob(id))
+        return recentJobIds(this.store, Date.now() - RECOVER_WINDOW_MS, RECOVER_SCAN_LIMIT)
+          .map(id => ops(this).readHandoffJob(id))
           .filter((snap) => snap && snap.conversationId === conversationId && ops(this).matchesHandoffCwd(snap, cwd));
       },
 
@@ -246,7 +201,7 @@ export function createRecoveryMethods(ops) {
         };
       },
 
-      recoverHandoff({ jobId, jobIds, cwd, role, conversationId }) {
+      recoverHandoff({ jobId, jobIds, cwd, role, conversationId, clientId }) {
         const explicitIds = [...new Set(
           [...(Array.isArray(jobIds) ? jobIds : []), ...(jobId ? [jobId] : [])]
             .map((id) => String(id || "").trim())
@@ -262,8 +217,11 @@ export function createRecoveryMethods(ops) {
           ? explicitIds.map((id) => ops(this).readHandoffJob(id)).filter(Boolean)
           : ops(this).scanRecentJobs({ cwd: scopedCwd, conversationId: wantedConv }).filter((snap) =>
             ops(this).canResumeHandoff(snap) || ops(this).resultAvailable(snap, this.store.getReceipt(snap.jobId, "result_ack")) || snap.status === "running");
-        matches = matches.filter((snap) => (!scopedCwd || ops(this).matchesHandoffCwd(snap, scopedCwd)) &&
-          (!wantedConv || wantedConv === snap.conversationId) && (!role || snap.role === role));
+        matches = matches.filter((snap) =>
+          (!clientId || !snap.client?.clientId || snap.client.clientId === clientId) &&
+          (!scopedCwd || ops(this).matchesHandoffCwd(snap, scopedCwd)) &&
+          (!wantedConv || wantedConv === snap.conversationId) &&
+          (!role || snap.role === role));
         if (!matches.length) return { ok: false, status: "not_found", text: "No outstanding A.stand work matched this scope in the last 24 hours." };
 
         const rows = matches.map((s) => ops(this).summarizeRecoverRow(s));
@@ -290,7 +248,7 @@ export function createRecoveryMethods(ops) {
         };
       },
 
-      ackHandoff({ jobId, jobIds, kind = "result_ack" }) {
+      ackHandoff({ jobId, jobIds, kind = "result_ack", clientId }) {
         const receiptKind = kind === "user_accept" ? "user_accept" : "result_ack";
         const ids = [...new Set(
           [...(Array.isArray(jobIds) ? jobIds : []), ...(jobId ? [jobId] : [])]
@@ -301,7 +259,9 @@ export function createRecoveryMethods(ops) {
           return { ok: false, text: "ack requires an explicit jobId or jobIds." };
         }
         const known = new Map(ids.map((id) => [id, ops(this).readHandoffJob(id)]).filter(([, snap]) =>
-          snap?.status === "completed" && fs.existsSync(ops(this).outputPath(snap.jobId))));
+          snap?.status === "completed" &&
+          (!clientId || !snap.client?.clientId || snap.client.clientId === clientId) &&
+          hasJobOutput(this.store, snap.jobId)));
         const unknown = ids.filter((id) => !known.has(id));
         if (unknown.length) {
           return { ok: false, text: `Cannot ACK unknown job(s): ${unknown.join(", ")}. ACK only jobs you actually recovered.` };

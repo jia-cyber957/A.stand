@@ -8,7 +8,9 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCliEnginesMethods } from "../src/core/orchestrator/cli-engines.mjs";
 import { createJobPersistenceMethods } from "../src/core/orchestrator/job-persistence.mjs";
-import { createJobViewMethods, MAX_CACHED_SNAPSHOTS } from "../src/core/orchestrator/job-view.mjs";
+import { createJobViewMethods } from "../src/core/orchestrator/job-view.mjs";
+import { writeJobSnapshot } from "../src/core/store/job-files.mjs";
+import { MAX_CACHED_SNAPSHOTS } from "../src/core/store/job-snapshots.mjs";
 import { TelemetryLogger } from "../src/core/telemetry.mjs";
 import { createDaemonHttpServer } from "../src/daemon/http-server.mjs";
 
@@ -198,9 +200,7 @@ await test("a concurrent snapshot write never drops the row that is being projec
   fs.promises.open = (file, ...args) => {
     if (!injected && path.dirname(file) === jobs) {
       injected = true;
-      const target = path.join(jobs, "job_new.status.json");
-      fs.writeFileSync(target, JSON.stringify({ jobId: "job_new", status: "completed", cwd: root, startedAt: now }));
-      view.cacheJobSnapshot("job_new", target, JSON.parse(fs.readFileSync(target, "utf8")), fs.statSync(target));
+      writeJobSnapshot(view.context.store, { jobId: "job_new", status: "completed", cwd: root, startedAt: now });
     }
     return open(file, ...args);
   };
@@ -224,7 +224,7 @@ await test("ACP discovery backs off no-model and failure replies and refreshes o
     listModels(force) {
       assert.equal(force, true);
       calls++;
-      if (reply === "failed") return this.latestModels;
+      if (reply === "failed") throw new Error("fixture probe failed");
       if (reply === "error") throw new Error("fixture probe failed");
       return this.latestModels = reply === "empty" ? [{ id: "cli:fake-acp:default", isDefault: true }] : [concrete];
     },
@@ -289,7 +289,7 @@ await test("ACP discovery backs off no-model and failure replies and refreshes o
     finish([concrete]);
     await context.cliModelProbes.get(id);
     await context.cliModelProbes.get(id);
-    assert.equal(calls, 10, "manual refresh queues once behind an in-flight background probe");
+    assert.equal(calls, 9, "a manual refresh joins the in-flight query for the same account");
   } finally {
     Date.now = realNow;
   }

@@ -19,6 +19,14 @@ import { resolveCliPresetBinary, resolveCodexBinary, resolveGenericBinary } from
 import { resolveDshBinary } from "./dsh.mjs";
 import { clearVersionCache, getCachedVersion, probeVersion, queueAsyncVersionProbes } from "./version.mjs";
 
+/** Resolve the same executable for dispatch discovery and offline checks. No CLI is started. */
+export function resolveAdapterBinary(def, dataDir = "") {
+  if (def.id === "codex") return resolveCodexBinary();
+  if (def.id === "deepseek-harness") return resolveDshBinary(dataDir);
+  if (def.id === "claude-code") return resolveGenericBinary(def.command);
+  return resolveCliPresetBinary(def);
+}
+
 let detectionCache = { ts: 0, data: null };
 const DETECTION_TTL_MS = 60_000;
 let extensibleDetectionCache = { key: "", ts: 0, data: {} };
@@ -85,7 +93,7 @@ function detectExtensibleCliEngines(defs, force, { dataDir, nonBlocking = false,
   }
   const data = {};
   for (const def of filtered) {
-    const bin = resolveCliPresetBinary(def);
+    const bin = resolveAdapterBinary(def, dataDir);
     let version = "";
     if (bin) {
       if (nonBlocking) {
@@ -135,10 +143,11 @@ export function detectEngines(force = false, dataDir = "", customCliEngines = []
     if (!engineId && !force && detectionCache.data && now - detectionCache.ts < DETECTION_TTL_MS) {
       base = detectionCache.data;
     } else {
-      const codexBin = !engineId || engineId === "codex" ? resolveCodexBinary() : null;
+      const binary = id => !engineId || engineId === id ? resolveAdapterBinary(getCliManifest(id), dataDir) : null;
+      const codexBin = binary("codex");
       const codexMeta = !engineId || engineId === "codex" ? readCodexConfigSummary() : { hasAuth: false, defaultModel: "" };
-      const claudeBin = !engineId || engineId === "claude-code" ? resolveGenericBinary("claude") : null;
-      const dshBin = !engineId || engineId === "deepseek-harness" ? resolveDshBinary(dataDir) : null;
+      const claudeBin = binary("claude-code");
+      const dshBin = binary("deepseek-harness");
       const readVer = (bin) => {
         if (!bin) return "";
         if (!nonBlocking) return probeVersion(bin);

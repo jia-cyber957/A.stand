@@ -314,8 +314,8 @@ function poolStrip() {
   const pool = state?.processPool;
   if (!pool) return "";
   const wm = pool.watermark || null;
-  const level = wm?.level === "red" ? "red" : wm?.level === "yellow" ? "yellow" : "green";
-  const wmLabel = t(`obsWm${level === "red" ? "Red" : level === "yellow" ? "Yellow" : "Green"}`);
+  const level = !wm ? "off" : wm.level === "red" ? "red" : wm.level === "yellow" ? "yellow" : "green";
+  const wmLabel = !wm ? t("obsWmOff") : t(`obsWm${level === "red" ? "Red" : level === "yellow" ? "Yellow" : "Green"}`);
   const freeGb = num(wm?.freeGb);
   const free = wm && freeGb != null ? ` ${t("obsWmFree", freeGb.toFixed(2))} (${wm.freePct}%)` : "";
   const parts = [t("obsPoolSlots", pool.total, pool.limit), t("obsPoolActive", pool.active), t("obsPoolHot", pool.hotSticky), t("obsPoolWarm", pool.warmRestorable), t("obsPoolCold", pool.coldDisposable)];

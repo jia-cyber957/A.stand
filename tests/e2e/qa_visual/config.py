@@ -27,9 +27,8 @@ def _git_sha():
 
 GIT_SHA = _git_sha()
 PROTO_DIR = ROOT / "docs" / "design" / "prototype"
-GEOM_JS_PATH = Path(os.environ.get(
-    "QA_GEOM_PROBE_JS",
-    ""))
+_GEOM_JS_RAW = os.environ.get("QA_GEOM_PROBE_JS", "").strip()
+GEOM_JS_PATH = Path(_GEOM_JS_RAW) if _GEOM_JS_RAW else Path()
 REAL_DATA = Path(os.environ.get("QA_REAL_DATA_DIR", str(Path.home() / ".astand")))
 OUT_ROOT = Path(os.environ.get(
     "QA_OUT_DIR",
@@ -45,8 +44,8 @@ KEEP_TMP = os.environ.get("QA_KEEP_TMP") == "1"
 
 if os.environ.get("QA_ALLOW_PAID") == "1":
     raise SystemExit("qa_visual_5zones is a zero-cost suite: leave QA_ALLOW_PAID unset.")
-if not GEOM_JS_PATH.is_file():
-    raise SystemExit(f"missing geom probe: {GEOM_JS_PATH} (override with QA_GEOM_PROBE_JS)")
+if not _GEOM_JS_RAW or not GEOM_JS_PATH.is_file():
+    raise SystemExit(f"missing geom probe: {_GEOM_JS_RAW or '<unset>'} (set QA_GEOM_PROBE_JS)")
 
 GEOM_JS = GEOM_JS_PATH.read_text(encoding="utf-8")
 GEOM_SHA = hashlib.sha256(GEOM_JS.encode("utf-8")).hexdigest()[:16]

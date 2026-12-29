@@ -1,3 +1,4 @@
+import { normalizeModelCatalog } from "../downstream/catalog.mjs";
 import { API_PROVIDERS, CLI_DEFAULT_MODELS_MAP } from "../constants.mjs";
 import { EXTENSIBLE_CLI_PRESETS } from "../cli-registry.mjs";
 import { getAllCliInstalls } from "../cli-install.mjs";
@@ -67,19 +68,11 @@ export function createDashboardMethods(ops) {
       }
 
       const codexModelName = engines.codex?.detectedModel || "gpt-5-codex";
-      const codexModels =
-        this.engines.codex.latestModels.length > 0
-          ? this.engines.codex.latestModels
-          : [
-              {
-                id: `cli:codex:${codexModelName}`,
-                modelName: codexModelName,
-                displayName: codexModelName,
-                description: "",
-                isDefault: true,
-                engine: "codex",
-              },
-            ];
+      const liveCodex = normalizeModelCatalog(this.engines.codex.latestModels, "codex");
+      const codexModels = liveCodex.length ? liveCodex : [{
+        id: `cli:codex:${codexModelName}`, modelName: codexModelName, displayName: codexModelName,
+        description: "", isDefault: true, engine: "codex",
+      }];
 
       const dshChannelMap = new Map();
       const dshModels = [];
@@ -161,7 +154,7 @@ export function createDashboardMethods(ops) {
             if (engine?.listModels) {
               hydrateCliModelsFromCache(this.store?.dataDir, id, info.version || "", engine);
               const catalog = (engine.baseEngine || engine).junieCatalog || engine.latestModels;
-              if (catalog?.length) cliSubModels[id] = catalog;
+              if (catalog?.length) cliSubModels[id] = normalizeModelCatalog(catalog, id);
               const signature = JSON.stringify([
                 info.binaryPath, info.version, info.status, account.accountFingerprint,
               ]);

@@ -4,11 +4,11 @@ import { isUnsupportedReasoning } from "../core/error-classify.mjs";
 import { resolveCliPresetBinary } from "../core/paths.mjs";
 import { proxyFingerprint } from "./base.mjs";
 import { advertisedAcpEffort, recognizedEffortTier, resolveAcpEffortCandidates } from "./acp/config-options.mjs";
-import { buildAcpEnv, launchForShell, markRateLimitError, normalizeCwd } from "./universal-acp/env.mjs";
+import { buildAcpEnv, markRateLimitError, normalizeCwd } from "./universal-acp/env.mjs";
 import { collectAcpModelOptions, normalizeAcpUsage } from "./universal-acp/options.mjs";
 import { connectAcpClient } from "./universal-acp/client.mjs";
 import { createTurnStreamListener } from "./universal-acp/activity.mjs";
-import { ACP_CANCEL_MS, ACP_IDLE_MS, closeAcpClient, isAcpLive, releaseAcpClients, retainAcp, setAcpSlotTier } from "./acp-base/lifecycle.mjs";
+import { ACP_CANCEL_MS, ACP_IDLE_MS, closeAcpClient, releaseAcpClients, retainAcp, setAcpSlotTier } from "./acp-base/lifecycle.mjs";
 import { emptyTurnError } from "./acp-base/output.mjs";
 import { ENFORCED_READ_ONLY_MODES } from "./acp-base/permissions.mjs";
 import { bindAfterglow } from "./universal-acp/afterglow.mjs";
@@ -71,12 +71,6 @@ export class UniversalAcpEngine {
     }
     return null;
   }
-  #anyLiveClient() {
-    for (const state of this.clients.values()) {
-      if (isAcpLive(state) && !state.extraArgs.length) return state;
-    }
-    return null;
-  }
   async #ensureClient(cwd, signal, { env: overlayEnv, extraArgs = [] } = {}) {
     const { key: cwdKey, resolved: normalizedCwd } = normalizeCwd(cwd);
     const poolKey = extraArgs.length || Object.keys(overlayEnv || {}).length
@@ -98,15 +92,20 @@ export class UniversalAcpEngine {
         `descriptor declares readOnlyMode "${declaredMode || "(empty)"}", which is not an enforced read-only mode`
       ));
     }
+    const declaresModeOption = () => (state.sessionConfigOptions.get(sessionId) || [])
+      .some((option) => option?.id === "mode" || option?.category === "mode");
     const mode = protectedMode ? declaredMode : this.descriptor.writeMode || "build";
+    let setModeApplied = false, setModeError = null;
     if (mode) {
       try {
         await state.request("session/set_mode", { sessionId, modeId: mode }, 10_000);
+        setModeApplied = true;
         // Only a session whose read-only mode was actually applied may be granted a terminal.
         if (protectedMode) state.readOnlyModes.set(sessionId, mode);
       } catch (err) {
-
-        if (protectedMode) throw readOnlyModeRejectedError(this.id, mode, err);
+        setModeError = err;
+        // set_mode did not apply: fall back to an advertised `mode` config option below.
+        // The protected guard still rejects unless a usable read-only mode takes effect.
       }
     }
     const requestOption = async (configId, value) => {
@@ -163,16 +162,25 @@ export class UniversalAcpEngine {
       }
     }
     const attempts = [];
-    if (mode) attempts.push(["mode", mode]);
+    // set_mode already applied `mode`: only resend it as a config option when the engine
+    // advertises one, or try the config option as a fallback when set_mode did not take effect.
+    if (mode && (!setModeApplied || declaresModeOption())) attempts.push(["mode", mode]);
     if (sandbox === "danger-full-access") attempts.push(["permissionMode", "bypassPermissions"]);
     for (const [configId, value] of attempts) {
       try {
         await requestOption(configId, value);
+        if (configId === "mode" && protectedMode && !setModeApplied) {
+          state.readOnlyModes.set(sessionId, value);
+          setModeApplied = true;
+        }
       } catch (err) {
 
         if (protectedMode && configId === "mode") throw readOnlyModeRejectedError(this.id, value, err);
         if (signal?.aborted || (reasoningMode !== "omit" && isUnsupportedReasoning(err))) throw err;
       }
+    }
+    if (protectedMode && !setModeApplied) {
+      throw readOnlyModeRejectedError(this.id, mode, setModeError || new Error("no enforced read-only mode was applied"));
     }
     return appliedEffort;
   }
@@ -392,11 +400,8 @@ export class UniversalAcpEngine {
   invalidateModelsCache() {
     this.modelsFetchedAt = 0;
   }
-  async listModels(force = false) {
-    return listAcpModels(this, {
-      anyLiveClient: () => this.#anyLiveClient(),
-      ensureClient: (cwd) => this.#ensureClient(cwd),
-    }, force);
+  async listModels(force = false, options) {
+    return listAcpModels(this, force, options);
   }
   async interruptTurn(sessionId) {
     if (!sessionId) return false;

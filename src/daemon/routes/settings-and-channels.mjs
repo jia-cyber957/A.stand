@@ -50,8 +50,9 @@ export async function handleSettingsAndChannels(ctx, req, res, url, segments) {
     const body = await readJsonBody(req);
     if (!body.ok) { sendJson(res, body.status, { ok: false, error: body.error }); return true; }
     const settings = store.updateTopSettings(body.value || {});
-    // Raising/lowering maxConcurrency or clicking re-detect must take effect on the live pool now.
+    // Raising/lowering maxConcurrency or toggling memory protection takes effect on the live pool now.
     orchestrator.syncProcessBudget?.();
+    orchestrator.syncMemoryProtection?.();
     broadcast("settings_changed");
     sendJson(res, 200, {
       ok: true,

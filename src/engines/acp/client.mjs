@@ -1,13 +1,13 @@
-import { pooledAcpClient, SLOT_TIER_COLD, SLOT_TIER_WARM } from "../acp-base/pool.mjs";
-import { bindAcpTransport } from "../acp-base/transport.mjs";
+import { pooledAcpClient, SLOT_TIER_WARM } from "../acp-base/pool.mjs";
+import { bindAcpTransport, initializeAcp } from "../acp-base/transport.mjs";
 import { decideOraclePermission } from "../acp-base/permissions.mjs";
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { resolveDshBinary } from "../../core/paths.mjs";
-import { closeAcpClient, armAcpIdle } from "../acp-base/lifecycle.mjs";
+import { closeAcpClient, armAcpIdle, spawnAcpChild } from "../acp-base/lifecycle.mjs";
+import { getCliManifest } from "../../core/cli-catalog/manifest.mjs";
 import { normalizeCwd } from "../universal-acp/env.mjs";
 import { UpstreamProtocolError, utf8EnvChecked } from "../base.mjs";
 
@@ -109,40 +109,19 @@ const DSH_ORACLE_DESCRIPTOR = Object.freeze({
     }
 
     const launchArgs = [
-      ...(bin.prefixArgs || []),
-      "--profile",
-      "acp",
+      ...getCliManifest("deepseek-harness").args,
       ...(patchPath ? ["--patch", patchPath] : []),
     ];
 
     const env = await utf8EnvChecked(extraEnv);
-    signal?.throwIfAborted();
-    if (engine.shuttingDown) throw new Error("ACP engine is shutting down");
-    const ticket = await engine.processBudget.acquire({
-      lane: engine.probeOnly ? "probe" : "business",
-      tier: engine.probeOnly ? SLOT_TIER_COLD : SLOT_TIER_WARM,
-      deferrable: Boolean(engine.probeOnly && engine.deferrableProbe),
-      // Pure API channels remain exempt per red-zone policy: the product decision is that an
-      // API channel stays usable in the red zone (the local CLI child still consumes memory,
-      // but no subscription/session context is at risk). `dsh` account models are excluded.
+    const { proc, ticket, slotTier } = await spawnAcpChild(engine, bin, launchArgs, {
+      cwd: normalizedCwd, env, signal, tier: SLOT_TIER_WARM,
+      // Pure API channels remain usable under memory pressure. DSH account models do not.
       allowInRedZone: Boolean(model?.mode === "api" && model?.source !== "dsh"),
     });
-    let proc;
-    try {
-      signal?.throwIfAborted();
-      if (engine.shuttingDown) throw new Error("ACP engine is shutting down");
-      proc = spawn(bin.command, launchArgs, {
-        cwd: normalizedCwd,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        shell: bin.useShell,
-        env,
-      });
-    } catch (error) { ticket.release(); throw error; }
 
     const state = {
-      budgetTicket: ticket,
-      slotTier: engine.probeOnly ? SLOT_TIER_COLD : SLOT_TIER_WARM,
+      budgetTicket: ticket, slotTier,
       profileKey, cwdKey, reapIdleMs: engine.reapIdleMs,
       key,
       proc,
@@ -215,11 +194,7 @@ const DSH_ORACLE_DESCRIPTOR = Object.freeze({
 
     engine.clients.set(key, state);
     try {
-      const initRes = await state.request("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: "agent-relay", version: "1.0.0" },
-      });
+      const initRes = await initializeAcp(state);
       signal?.throwIfAborted();
       if (engine.shuttingDown) throw new Error("ACP engine is shutting down");
       state.agentVersion = initRes?.agentInfo?.version || "";

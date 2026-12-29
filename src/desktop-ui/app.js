@@ -1,12 +1,11 @@
 import { pageVersion } from "./core/page-version.js";
 import { getLocalRenderVersion } from "./core/ui-runtime.js";
 import { loadVisiblePanel, panels } from "./core/lazy-panels.js";
-import { engineIconSvg, iconSvg } from "./core/icons.js";
+import { iconSvg } from "./core/icons.js";
 import { handleStrategyAction } from "./modals/strategy-modal.js";
 import { visibleClients } from "./pages/upstreams/client-data.js";
 import { captureFocus, captureInnerScrolls, restoreFocus, restoreInnerScrolls } from "./core/dom-state.js";
 import { bilingual, esc } from "./core/formatting.js";
-import { engineLabel } from "./core/model-catalog.js";
 import { renderObservabilityPage } from "./pages/observability/observability-view.js";
 import { handleObsAction, obsActions } from "./pages/observability/obs-actions.js";
 import { preservePluginFields } from "./pages/plugins/plugins-view.js";
@@ -23,8 +22,8 @@ import { navGroup, navItem, renderBlockedState, renderMasterCard, renderOverlay,
 import { createPartitionRenderer, patchKeyedPage } from "./core/partition-render.js";
 import { clearQuotas, invalidateChangedQuotaAccounts, queueQuotaItems, refreshQuotas } from "./core/quota-store.js";
 import { clampPickerPopover } from "./core/quota-tip-clamp.js";
-import { installTooltipPortal } from "./core/tooltip-portal.js";
-import { renderQuotaWidget } from "./core/quota-widget.js";
+import { hideTooltipPortal, installTooltipPortal } from "./core/tooltip-portal.js";
+import { QUOTA_CELLS_PER_PAGE, renderQuotaStrip } from "./core/queue-quota.js";
 import { closeStrategyPopover, handleStrategyBarAction, layoutStrategies } from "./core/strategy-bar.js";
 import { isEn, t } from "./core/translations.js";
 import { SIDEBAR_STORAGE_KEY, api, applyPayload, applyTheme, closeModal, configureRuntime, connectEvents, copyText, cycleTheme, hasUiToken, initializeUiToken, loadPreferences, refreshState, saveSettings, scheduleRender, setLanguage, setPrivacyMask, showError, showToast, sidebarViewport, startPolling, watchSseStaleness } from "./core/ui-runtime.js";
@@ -35,24 +34,8 @@ import { clientActions, handleClientAction } from "./pages/upstreams/upstream-ac
 import { renderClientsPage } from "./pages/upstreams/upstreams-view.js";
 import { checkAppUpdates, cliUpgradeActions, getActivityView, getCliCatalogModal, getCliDetailModal, getExtensionsView, getPluginsView, updateActions } from "./core/view-bridges.js";
 
-/**
- * A.stand v2 — Magpie-style standalone desktop console.
- *
- * Runs entirely offline inside the Tauri/WebView2 shell (or any modern browser)
- * against the local daemon's frozen HTTP + SSE contract:
- *
- *   GET  /api/state   ·  GET /api/jobs/:id   ·  GET /api/events (SSE)
- *   POST /api/clients ·  PATCH/DELETE /api/clients/:id · GET /api/clients/:id/setup
- *   POST /api/settings · /api/models · /api/channels · /api/fetch-models
- *   POST /api/test-connection · /api/session-action · /api/dismiss-interrupted · /api/clear-logs
- *
- * No eval, no inline handlers, no external resources. Every dynamic string is
- * escaped through `esc()` before it reaches innerHTML.
- */
-
+// Offline desktop console. All actions are delegated and dynamic strings escaped.
 let booted = false;
-
-const QUOTA_CELLS_PER_PAGE = 4;
 
 /**
  * #33 — native window controls. The console page is loaded from the local daemon, so the only
@@ -67,47 +50,6 @@ function tauriWindowCall(command) {
     .invoke(`plugin:window|${command}`, { label })
     .then(() => true)
     .catch(() => false);
-}
-
-/** #25 — one cell of the sidebar "队列实时额度" strip (4 per page, circle-only). */
-function renderQuotaCell(item) {
-  const name = item.accountLabel || engineLabel(item.engineId) || item.provider || "";
-  return `<button class="sidebar-quota-cell" data-action="open-quota-engine" data-engine="${esc(item.engineId || "")}"
-      title="${esc(name)}" aria-label="${esc(name)}">
-    ${renderQuotaWidget(item, { variant: "mark", icon: engineIconSvg(item.engineId || "api", 14), label: name, size: 26 })}
-    <span class="sidebar-quota-name">${esc(name)}</span>
-  </button>`;
-}
-
-function renderQuotaStrip() {
-  const items = queueQuotaItems();
-  const pages = Math.max(1, Math.ceil(items.length / QUOTA_CELLS_PER_PAGE));
-  const page = Math.min(Math.max(0, ui.quotaPage || 0), pages - 1);
-  const slice = items.slice(page * QUOTA_CELLS_PER_PAGE, (page + 1) * QUOTA_CELLS_PER_PAGE);
-  const pager = pages > 1
-    ? `<button class="icon-btn sm plain" data-action="quota-page" data-delta="-1" ${page === 0 ? "disabled" : ""}
-        aria-label="${esc(bilingual("上一页额度", "Previous quota page"))}" title="${esc(bilingual("上一页", "Previous"))}">${iconSvg("chevronLeft", 12)}</button>
-      <button class="icon-btn sm plain" data-action="quota-page" data-delta="1" ${page >= pages - 1 ? "disabled" : ""}
-        aria-label="${esc(bilingual("下一页额度", "Next quota page"))}" title="${esc(bilingual("下一页", "Next"))}">${iconSvg("chevronRight", 12)}</button>`
-    : "";
-  let body;
-  if (ui.quotaItems === null) {
-    body = `<div class="sidebar-quota-empty">${esc(ui.quotaLoading ? t("loading") : bilingual("尚未读取额度", "Quota not read yet"))}</div>`;
-  } else if (ui.quotaError) {
-    body = `<div class="sidebar-quota-empty">${esc(ui.quotaError)}</div>`;
-  } else if (slice.length) {
-    body = `<div class="sidebar-quota-grid">${slice.map(renderQuotaCell).join("")}</div>`;
-  } else {
-    body = `<div class="sidebar-quota-empty">${esc(bilingual("队列中暂无额度来源", "No quota source in the queue"))}</div>`;
-  }
-  return `<div class="sidebar-quota">
-    <div class="sidebar-quota-head">
-      <span>${esc(bilingual("队列实时额度", "Live queue quota"))}</span>
-      <div class="spacer"></div>
-      ${pager}
-    </div>
-    ${body}
-  </div>`;
 }
 
 function renderSidebarContent(collapsed) {
@@ -324,6 +266,7 @@ async function onActionClick(event) {
       await api("/api/updates/open", { method: "POST", body: { url: target.dataset.url } }).catch((err) => showError("", err));
       return;
     case "toggle-privacy-mask":
+      hideTooltipPortal();
       setPrivacyMask(!ui.privacyMask);
       scheduleRender();
       return;

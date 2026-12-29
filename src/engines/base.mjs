@@ -1,5 +1,8 @@
 import net from "node:net";
 import os from "node:os";
+import { spawnCli } from "../core/downstream/execution.mjs";
+import { safeKill } from "../core/process-tree.mjs";
+import { processBudget } from "./acp-base/pool.mjs";
 
 // The verifiable process-tree kill lives in a dependency-free shared helper under `src/core`
 // so the CLI login flows can reuse it without pointing the engine layer at upper modules.
@@ -130,4 +133,55 @@ export async function utf8EnvChecked(extra = {}) {
   }
   if (probes.length) await Promise.all(probes);
   return env;
+}
+
+/** One-shot stream-json and headless turns own a child until close, including buffered output. */
+export async function runCliProcess(engine, {
+  bin, args, cwd, env, input, sessionId, signal, timeoutMs, absoluteTimeoutMs,
+}, attach) {
+  signal?.throwIfAborted();
+  if (!engine.probeOnly) await processBudget.assertRedZoneCapacity();
+  const childEnv = { ...await utf8EnvChecked(), ...env };
+  signal?.throwIfAborted();
+  const proc = spawnCli(bin, args, { cwd, env: childEnv, stdin: input == null ? "ignore" : "pipe" });
+  const release = processBudget.trackEphemeral(engine.id, proc);
+  const active = engine.activeProcs;
+  let key = sessionId || proc;
+  active.set(key, proc);
+  const bindSession = (id) => {
+    if (key === id || active.get(key) !== proc) return;
+    active.delete(key);
+    key = id;
+    active.set(key, proc);
+  };
+
+  let timer, onAbort, stopped = true;
+  try {
+    return await new Promise((resolve, reject) => {
+      proc.once("error", reject);
+      proc.once("close", (code, signal) => resolve({ code, signal }));
+      const limit = Math.min(...[timeoutMs, absoluteTimeoutMs].map(Number).filter(ms => ms > 0));
+      if (Number.isFinite(limit)) {
+        timer = setTimeout(() => reject(Object.assign(new Error(`[${engine.id}] CLI exceeded ${limit}ms`), { isPromptTimeout: true })), limit);
+        timer.unref?.();
+      }
+      onAbort = () => reject(Object.assign(new Error("CLI turn interrupted"), { isInterrupted: true }));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      attach(proc, bindSession);
+      if (proc.stdin) {
+        proc.stdin.on("error", err => { if (err.code !== "EPIPE") reject(err); });
+        proc.stdin.end(input);
+      }
+    });
+  } catch (error) {
+    // A failed spawn has no pid. Keep any unverified child available to shutdown for a retry.
+    if (proc.pid) stopped = (await safeKill(proc)).verified;
+    if (!stopped) error.guardHeld = true;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+    if (stopped && active.get(key) === proc) active.delete(key);
+    release();
+  }
 }

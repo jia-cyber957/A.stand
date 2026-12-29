@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { buildQueueQuotaView, createStrategySnapshot, normalizeLeadTier, QUOTA_RESET_TIMES } from "../core/orchestrator/strategy-sync.mjs";
-import { normalizeWakeupMode, resolveWakeMode } from "../core/orchestrator/wake-mode.mjs";
+import { normalizeWakeupMode, clientWakeMode } from "../core/upstream/index.mjs";
 import { PLUGIN_VERSION } from "../core/constants.mjs";
 import { registerAskTool } from "./mcp-tools/ask.mjs";
 import { registerExtensionsTool } from "./mcp-tools/extensions.mjs";
@@ -44,6 +44,7 @@ export function createRelayMcpServer({
   orchestrator,
   clientRegistry,
   clientId,
+  getMcpSessionId,
   leadTier,
   transportKind = "http",
   doctorOptions,
@@ -72,18 +73,9 @@ export function createRelayMcpServer({
   // per-slot override + the global async-background switch), never cached at connect.
   const resolveWakeInfo = () => {
     try {
-      const pub = clientRegistry.getPublic?.(clientId) || {};
-      return resolveWakeMode({
-        wakeMode: pub.wakeMode,
-        brandKey: pub.iconKey,
-        iconKey: pub.iconKey,
-        detectedClientName: pub.detectedClientName,
-        clientName: pub.clientName,
-        label: pub.customName || pub.label,
-        asyncBackgroundMode: strategyStore.settings.asyncBackgroundMode === true,
-      });
+      return clientWakeMode(clientRegistry.getPublic?.(clientId), strategyStore.settings);
     } catch {
-      return resolveWakeMode({ asyncBackgroundMode: strategyStore.settings.asyncBackgroundMode === true });
+      return clientWakeMode(null, strategyStore.settings);
     }
   };
   const resolveWakeupMode = () => {
@@ -141,13 +133,16 @@ export function createRelayMcpServer({
   };
 
   // Resolved lazily on every call so display-name / icon edits apply to the very next turn.
+  const resolveMcpSessionId = () => (typeof getMcpSessionId === "function" ? String(getMcpSessionId() || "").trim() : "");
   const clientContext = () => {
+    const mcpSessionId = resolveMcpSessionId();
     const publicClient = clientRegistry.getPublic?.(clientId);
-    if (!publicClient) return { clientId, clientLabel: "", iconKey: "generic" };
+    if (!publicClient) return { clientId, clientLabel: "", iconKey: "generic", ...(mcpSessionId && { mcpSessionId }) };
     return {
       clientId,
       clientLabel: publicClient.customName || publicClient.label || "",
       iconKey: publicClient.customIconKey || publicClient.iconKey || "generic",
+      ...(mcpSessionId && { mcpSessionId }),
     };
   };
 
@@ -177,6 +172,7 @@ export function createRelayMcpServer({
     orchestrator,
     clientRegistry,
     clientId,
+    getMcpSessionId: resolveMcpSessionId,
     leadTier: resolveLeadTier(),
     getLeadTier: resolveLeadTier,
     getWakeInfo: resolveWakeInfo,

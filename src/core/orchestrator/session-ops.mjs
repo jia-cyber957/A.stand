@@ -2,7 +2,7 @@ import { mountedEngine } from "../../engines/gateway/mount.mjs";
 import { PLUGIN_VERSION } from "../constants.mjs";
 import { formatDoctorReport, runEnvironmentDoctor } from "../doctor.mjs";
 import { normalizeWorkspaceKey } from "../paths.mjs";
-import { UniversalHeadlessEngine } from "../../engines/universal-headless.mjs";
+import { executionCapabilities } from "../downstream/execution.mjs";
 import { refreshQueueQuotas } from "./strategy-sync.mjs";
 import { MAX_SOFT_STEER_ROUNDS } from "./ask-turn.mjs";
 import { RECOVER_ACTION_TEXT_MAX, lastMeaningfulAction } from "./job-activity.mjs";
@@ -39,6 +39,8 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
       modelId,
       kind,
       message,
+      clientId,
+      mcpSessionId,
       steerSource,
       steerClientName,
     }, doctorOptions) {
@@ -67,6 +69,7 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
             retentionDays: this.store.settings.retentionDays,
             allowHephaestusFullAccess: Boolean(this.store.settings.allowHephaestusFullAccess),
             allowWorktreeParallelWrite: this.store.settings.allowWorktreeParallelWrite === true,
+            memoryProtectionEnabled: this.store.settings.memoryProtectionEnabled === true,
             asyncBackgroundMode: this.store.settings.asyncBackgroundMode === true,
             inspectorEnabled: this.store.settings.inspectorEnabled === true,
             inspectorModelId: this.store.settings.inspectorModelId || null,
@@ -86,6 +89,8 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
             title: j.title || "",
             sessionId: j.sessionId || "",
             conversationId: j.conversationId || "",
+            ...(j.client?.clientId && { clientId: j.client.clientId }),
+            ...(j.client?.mcpSessionId && { mcpSessionId: j.client.mcpSessionId }),
             engine: j.engine,
             modelId: j.modelId || "",
             elapsedSec: Number(((Date.now() - j.startedAt) / 1000).toFixed(1)),
@@ -103,29 +108,36 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
       }
 
       if (action === "recover") {
-        return ops(this).recoverHandoff({ jobId, jobIds, cwd, role, conversationId });
+        return ops(this).recoverHandoff({ jobId, jobIds, cwd, role, conversationId, clientId });
       }
 
       if (action === "ack") {
-        return ops(this).ackHandoff({ jobId, jobIds, kind });
+        return ops(this).ackHandoff({ jobId, jobIds, kind, clientId });
       }
 
       if (action === "interrupt" && jobId) {
+        const target = this.jobs.get(jobId);
+        if (clientId && target?.client?.clientId && target.client.clientId !== clientId) {
+          return { ok: false, text: `Job ${jobId} is not running.` };
+        }
         return this.stopJob(jobId);
       }
 
       role ||= "oracle";
       // Check live jobs first so Turn 1 sessions can be steered before persisting.
       if (action === "steer" || action === "interrupt") {
+        const directTarget = jobId ? this.jobs.get(jobId) : null;
+        const directAllowed = !clientId || !directTarget?.client?.clientId || directTarget.client.clientId === clientId;
         const runningJob =
-          (jobId ? this.jobs.get(jobId) : null) ||
-          ops(this).runningJobs().find((j) =>
-            sessionId
-              ? j.sessionId === sessionId
-              : (!cwd || normalizeWorkspaceKey(j.cwd) === normalizeWorkspaceKey(cwd)) &&
-                j.role === role &&
-                j.slot === ((slot || "default").trim() || "default")
-          );
+          (directTarget && directAllowed ? directTarget : null) ||
+          ops(this).runningJobs().find((j) => {
+            if (clientId && j.client?.clientId && j.client.clientId !== clientId) return false;
+            if (sessionId) return j.sessionId === sessionId;
+            if (mcpSessionId && j.client?.mcpSessionId && j.client.mcpSessionId !== mcpSessionId) return false;
+            return (!cwd || normalizeWorkspaceKey(j.cwd) === normalizeWorkspaceKey(cwd)) &&
+              j.role === role &&
+              j.slot === ((slot || "default").trim() || "default");
+          });
         if (runningJob && runningJob.status === "running") {
           if (action === "interrupt") {
             return this.stopJob(runningJob.jobId);
@@ -158,7 +170,7 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
           const steerEngine = mountedEngine(runningJob) || ops(this).getEngine(runningJob.engine);
           const base = steerEngine?.baseEngine || steerEngine;
           if (!runningJob.sessionId || typeof steerEngine?.interruptTurn !== "function" ||
-              base instanceof UniversalHeadlessEngine || base?.supportsResume === false) {
+              base?.supportsResume === false || (base?.descriptor?.protocol && !executionCapabilities(base.descriptor).supportsResume)) {
             return {
               ok: false,
               steerMode: "unsupported",

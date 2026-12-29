@@ -1,0 +1,14 @@
+{
+  "apiVersion": 1,
+  "id": "doubao-quota",
+  "name": "Doubao Quota",
+  "version": "1.0.0",
+  "author": "A.stand contributors (adapted from magpie-community)",
+  "license": "MIT",
+  "entry": "index.mjs",
+  "authorization": true,
+  "allowedDomains": ["www.doubao.com"],
+  "credentials": [
+    { "id": "session_cookie", "label": "Doubao web Cookie (www.doubao.com)", "domains": ["www.doubao.com"] }
+  ]
+}

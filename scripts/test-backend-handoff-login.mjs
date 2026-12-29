@@ -131,7 +131,7 @@ test("startup recovery restores the model transition and character count from a 
     }
   }));
 
-test("unauthenticated plugin snapshots retain localized credential diagnostics on the card", TIMEOUT, async () => {
+test("unauthenticated plugin snapshots retain localized credential diagnostics in the plugin drawer", TIMEOUT, async () => {
   const plugin = {
     id: "fixture", name: "Fixture", enabled: true, status: "ok", credentials: [], allowedDomains: [], authorizationOptions: [],
     snapshots: [{ status: "unauthenticated", region: "default", windows: [] }],
@@ -144,7 +144,8 @@ test("unauthenticated plugin snapshots retain localized credential diagnostics o
   try {
     for (const [lang, message] of [["zh", plugin.lastError.messageZh], ["en", plugin.lastError.messageEn]]) {
       setState({ settings: { lang } });
-      const html = view.renderPage();
+      assert.ok(!view.renderPage().includes(message));
+      const html = view.renderModal({ form: "manage", id: plugin.id, key: 1 });
       assert.ok(html.includes(message));
       assert.match(html, /plugin-error-detail">access_token · api\.fixture\.example · HTTP 401 · credential_expired/);
     }

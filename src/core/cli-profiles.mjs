@@ -1,3 +1,5 @@
+import { normalizeModelCatalog } from "./downstream/catalog.mjs";
+export { normalizeModelCatalog as withoutLegacyDefaultModels };
 import fs from "node:fs";
 import path from "node:path";
 import { readAccountMeta, shortAccountFingerprint } from "./cli-profiles/account-fields.mjs";
@@ -44,11 +46,6 @@ export {
 // exists (single-account/backward-compatible installs).
 const MODEL_CACHE_SCHEMA_VERSION = 2;
 const diskModelCacheByDir = new Map();
-
-export function withoutLegacyDefaultModels(models) {
-  return (Array.isArray(models) ? models : []).filter((m) => m?.id &&
-    !/^cli:[^:]+:default$/.test(m.id) && m.id !== "cli-codex-default" && m.id !== "cli-claude-default" && m.id !== "cli-agy-default");
-}
 
 function emptyModelCache() {
   return { version: MODEL_CACHE_SCHEMA_VERSION, engines: {}, accounts: {} };
@@ -144,7 +141,7 @@ function legacyCacheAllowed(dataDir, cache, engineId, accountKey) {
 function cacheModelsFor(entry, version) {
   if (!entry || !Array.isArray(entry.models) || !entry.models.some((m) => m && !m.isDefault)) return null;
   if (version && entry.version && entry.version !== version) return null;
-  const valid = withoutLegacyDefaultModels(entry.models.filter((m) => m && typeof m.id === "string" && m.id));
+  const valid = normalizeModelCatalog(entry.models);
   return valid.some((m) => !m.isDefault) ? valid : null;
 }
 
@@ -194,10 +191,10 @@ export function hydrateCliModelsFromCache(dataDir, engineId, version, engine, ac
 
 export function saveCliModelsCache(dataDir, engineId, version, models, accountKey = "") {
   if (!dataDir || !engineId || !Array.isArray(models)) return;
-  const concrete = models.filter((m) => m && !m.isDefault);
-  if (!concrete.length) return;
+  const catalog = normalizeModelCatalog(models, engineId);
+  if (!catalog.some(model => !model.isDefault)) return;
   const cache = loadDiskModelCache(dataDir);
-  const slim = withoutLegacyDefaultModels(models).map((m) => ({
+  const slim = catalog.map((m) => ({
     id: String(m.id || ""),
     modelName: String(m.modelName || ""),
     displayName: String(m.displayName || m.modelName || ""),

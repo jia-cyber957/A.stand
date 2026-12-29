@@ -5,9 +5,10 @@ import crypto from "node:crypto";
  * `patterns` are matched case-insensitively as substrings of the MCP `clientInfo.name`
  * reported during the `initialize` handshake, so an upstream AI can be identified on Turn 1.
  */
-export const CLIENT_PRESETS = [
+const PROFILES = [
   {
     key: "antigravity",
+    terminalDoorbell: true,
     label: "Antigravity",
     color: "#4f46e5",
     patterns: ["antigravity", "agy", "google-antigravity"],
@@ -22,6 +23,7 @@ export const CLIENT_PRESETS = [
   },
   {
     key: "claude-code",
+    terminalDoorbell: true,
     label: "Claude Code",
     color: "#d97757",
     patterns: ["claude", "claude-code", "anthropic"],
@@ -64,6 +66,9 @@ export const CLIENT_PRESETS = [
   },
 ];
 
+// Keep the /api/state presentation schema unchanged. Unknown hosts default to MCP polling.
+export const DOORBELL_CAPABLE_HOST_KEYS = Object.freeze(PROFILES.filter(p => p.terminalDoorbell).map(p => p.key));
+export const CLIENT_PRESETS = PROFILES.map(({ terminalDoorbell, ...preset }) => preset);
 export const GENERIC_PRESET = CLIENT_PRESETS[CLIENT_PRESETS.length - 1];
 const TOKEN_PREFIX = "ast_";
 

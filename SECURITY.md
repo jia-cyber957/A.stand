@@ -8,18 +8,20 @@ A.stand 在本机的 Antigravity 主 Agent 与外部 AI CLI 之间做任务转�
 
 ## 1. Zero-Mutation Guarantee / 零侵入保证
 
-A.stand **never modifies or deletes** your existing external CLI configuration files:
+During **downstream job execution**, A.stand **never modifies or deletes** your external CLI runtime configuration files (such as those below; opt-in upstream MCP wiring is a separate, explicit flow described below):
 
-A.stand **绝不修改或删除**你本机已有的外部 CLI 配置文件：
+在**下游派单执行期间**，A.stand **绝不修改或删除**外部 CLI 的运行配置文件（如下所列；显式授权的上游 MCP 接入属于独立流程，见下方说明）：
 
 - `~/.codex/config.toml`
 - `~/.dsh/` user config files
 - `~/.claude/` user config files
 - `~/.gemini/antigravity-cli/settings.json`
 
-All runtime scoping uses ephemeral mechanisms only: per-process environment variables, ephemeral CLI session flags, and adapter overlay files that live **inside the plugin's own private data directory** (`<PLUGIN_DATA>/dsh-profiles/<channel>/agent-relay-overlay.yml`). Note that upstream CLIs themselves still write their own normal session logs/caches under their standard runtime directories (e.g. `~/.codex/sessions`, `~/.dsh/sessions`, `~/.claude/`). Uninstalling the plugin with `npm run uninstall:antigravity` removes only plugin files and never touches your CLI configs.
+All job-execution runtime scoping uses ephemeral mechanisms only: per-process environment variables, ephemeral CLI session flags, and adapter overlay files that live **inside A.stand's private data directory** (`ASTAND_DATA_DIR`, `--data-dir`, or `$PLUGIN_DATA`, default `~/.astand`; legacy overlays live under `<DATA_DIR>/dsh-profiles/<id>/agent-relay-overlay.yml`). Note that upstream CLIs themselves still write their own normal session logs/caches under their standard runtime directories (e.g. `~/.codex/sessions`, `~/.dsh/sessions`, `~/.claude/`). Legacy Antigravity plugin uninstall npm scripts no longer exist: stop the daemon (or Quit from the tray) and remove A.stand's own data directory and desktop bundle manually to uninstall, and use the console's **Copy AI disconnect prompt** or controlled **Remove safely (`安全剥离`)** to detach a host.
 
-所有运行期隔离只使用临时机制：进程级环境变量、临时 CLI 会话参数，以及只存在于**插件私有数据目录**内的适配器覆盖文件（`<PLUGIN_DATA>/dsh-profiles/<channel>/agent-relay-overlay.yml`）。注：上游 CLI 在正常运行时仍会在其各自的标准目录（如 `~/.codex/sessions`、`~/.dsh/sessions`、`~/.claude/`）写入自身的会话日志与缓存。执行 `npm run uninstall:antigravity` 只会移除插件文件，绝不触碰你的 CLI 配置文件。
+所有派单执行期的隔离只使用临时机制：进程级环境变量、临时 CLI 会话参数，以及只存在于 **A.stand 私有数据目录**内的适配器覆盖文件（`ASTAND_DATA_DIR`、`--data-dir` 或 `$PLUGIN_DATA`，默认 `~/.astand`；旧覆盖文件位于 `<DATA_DIR>/dsh-profiles/<id>/agent-relay-overlay.yml`）。注：上游 CLI 在正常运行时仍会在其各自的标准目录（如 `~/.codex/sessions`、`~/.dsh/sessions`、`~/.claude/`）写入自身的会话日志与缓存。旧的 Antigravity 插件卸载脚本已不存在：卸载时手动退出托盘守护进程并移除 A.stand 自身数据目录与桌面程序即可；解绑上游请使用控制台的「AI 剥离 Prompt」或受控「安全剥离」。
+
+> **Boundary with opt-in upstream host setup / 与显式上游接入配置的边界：** the guarantee above covers **downstream CLI execution configs**. Separately, connecting an upstream MCP host writes to *that host's* MCP/rules/Skills files — either by your host AI following the setup prompt, or only after you explicitly click **Configure** in One-click local AI host setup. Controlled setup touches only the `a-stand` MCP entry, the `<!-- a-stand:start -->` rules block, and `skills/a-stand/`, creates backups, and refuses conflicts. 上述零改写承诺针对**下游 CLI 执行配置**。上游宿主接入配置仅在宿主 AI 按接入 Prompt 执行、或你显式点击「一键配置」时进行，且只改 `a-stand` MCP 条目、标记规则块与 `skills/a-stand/`，自动备份并拒绝覆盖冲突。
 
 > A report that shows A.stand directly modifying any of your external CLI configuration files is treated as a security vulnerability.
 
@@ -47,11 +49,12 @@ Roles identify responsibilities, not privileges. **Both Oracle and Hephaestus ca
 
 白泽也可以修改文件。需要严格只读时，请使用独立的宿主沙箱或操作系统权限，不要把角色名、审查指令或计划模式当成只读保障。
 
-- The **Master Hard Switch** is enforced inside the MCP server: when OFF, all delegation tools (`agent_relay_ask` / `agent_relay_review`) are hard-blocked and no new subagent jobs can be launched. (Explicit user-initiated UI checks such as **Test Connection**, **Fetch Models**, or Codex status reads still contact the selected CLI/endpoint when invoked.)
+- The **Master Hard Switch** is enforced inside the MCP server: when OFF, all new delegations through `agent_relay_ask` (including `mode: "review"`) are hard-blocked and no new subagent jobs can be launched. A.stand exposes **7 MCP tools** (3 core: `agent_relay_ask` with `mode: "review"`, `agent_relay_poll`, `agent_relay_session`; 4 controlled management: `agent_relay_providers_and_queue`, `agent_relay_pricing`, `agent_relay_extensions`, `agent_relay_plugins`). Management tools enforce explicit guardrails: `agent_relay_providers_and_queue` writes require `expectedStrategyRevision` optimistic locking, `agent_relay_extensions` strips secret fields and never hard-deletes items, and `agent_relay_plugins` never installs/uninstalls plugins or exposes credentials. Explicit user-initiated UI checks such as **Test Connection**, **Fetch Models**, or quota reads still contact the selected CLI/endpoint when invoked.
 - **Opt-in Git worktree isolation**: when **Git Worktree Parallel Writers** is enabled and the target is a Git checkout with an existing `HEAD`, a concurrent writer gets an isolated Git checkout at `<dataDir>/worktrees/<jobId>` on branch `astand/<jobId>`. Worktrees provide **Git checkout / branch isolation** (not an OS container). Clean worktrees with no local changes and no new commits are pruned automatically; dirty worktrees are retained for you to inspect, merge, and remove.
 - Non-Git directories always fall back to the single-writer mutex.
 
-- **总硬开关**在 MCP server 内部强制执行：关闭时彻底拦截所有新任务委托（`agent_relay_ask` / `agent_relay_review`），不会派发任何子 Agent 任务。（你在 UI 中主动点击的“测试连接 / 获取模型”或读取 Codex 额度状态仍会按需联系对应端点。）
+- **总硬开关**在 MCP server 内部强制执行：关闭时彻底拦截所有经 `agent_relay_ask` 发起的新任务委托（含 `mode: "review"`），不会派发任何子 Agent 任务。全套 MCP 共 **7 个工具**（3 核心 + 4 受控管理），受控管理接口带有硬护栏：队列写操作校验 `expectedStrategyRevision`、技能与扩展严格脱敏且只停用不硬删、插件管理绝不安装/卸载插件或读取凭据。（你在 UI 中主动点击的“测试连接 / 获取模型”或读取额度状态仍会按需联系对应端点。）
+- **恢复沙箱与插件授权边界**：`resumeJobId` 续接取检查点、显式入参与当前授权的最严沙箱交集；非内置 Codex 引擎不支持续接时收紧沙箱，会在派单前拒绝并保留原检查点。插件安装与目录同步的权限授予绑定审阅时的包摘要与权限指纹，源文件改动后必须重新审阅，本地签名（`localSign`）等特殊权限须显式批准。
 - **可选 Git worktree 隔离**：开启 **Git Worktree 并行写入** 且目标为已有 `HEAD` 的 Git 仓库时，并发写手获得位于 `<dataDir>/worktrees/<jobId>`、分支为 `astand/<jobId>` 的独立工作副本。Worktree 提供的是 **Git 检出与分支级隔离**（并非操作系统容器）。无改动且无新提交的 worktree 会自动清理；有改动的会保留供你审查、合并与清理。
 - 非 Git 目录始终回退为单写手互斥。
 

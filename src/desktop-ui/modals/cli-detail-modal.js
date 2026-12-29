@@ -306,17 +306,11 @@ export function createCliDetailModal(host) {
       return true;
     }
     if (action === "cd-refresh-models") {
-      try {
-        await refreshState({ forceDetect: true, fetchRateLimits: view.engineId === "codex", silent: true });
-        // #25 bug ⑤ — never discard the user's unsaved model picks on refresh.
-        if (!view.modelsDirty) initWhitelistSet(view.engineId);
-        await fetchAccounts(view.engineId, true);
-        showToast(view.modelsDirty
-          ? L("已重新拉取模型与账号状态（保留了你未保存的勾选）", "Refreshed models & account status (unsaved picks kept)")
-          : L("已重新拉取模型与账号状态", "Refreshed models & account status"));
-      } catch (err) {
-        showError("", err);
-      }
+      await models.refreshModels();
+      return true;
+    }
+    if (action === "cd-retry-account") {
+      await fetchAccounts(view.engineId, true);
       return true;
     }
     if (action === "cd-test-cli") {

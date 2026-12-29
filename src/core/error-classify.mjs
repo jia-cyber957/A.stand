@@ -23,6 +23,23 @@ const QUEUED_STATUS = /^(?:queued|(?:waiting|position) in (?:the )?queue|排队�
 
 const ACCOUNT_STOP_CODES = /^(?:billing_hard_limit_reached|billing_not_active|insufficient_(?:balance|credits|funds)|payment_required|(?:account|organization)_(?:suspended|disabled|deactivated|terminated|banned)|subscription_(?:expired|cancelled|canceled|inactive))$/i;
 const QUOTA_CODES = /^(?:insufficient_quota|quota_exhausted|usage_limit_reached|credits_exhausted)$/i;
+const LOCAL_RESOURCE_FAULT_CODES = new Set([
+  "SYSTEM_MEMORY_PRESSURE",
+  "PROCESS_BUDGET_BUSY",
+  "CLI_CONCURRENCY_LIMIT",
+  "NO_ENABLED_ACCOUNTS",
+  "NO_ISOLATED_ACCOUNT",
+  "DOUBAO_ACCOUNT_UNAVAILABLE",
+  "DOUBAO_VAULT_MISMATCH",
+  "SESSION_ACCOUNT_MISMATCH",
+  "READ_ONLY_MODE_REJECTED",
+  "ENOMEM",
+  "EAGAIN",
+  "EMFILE",
+  "ENFILE",
+  "ENOENT",
+]);
+const LOCAL_RESOURCE_FAULT_RE = /\[(?:SYSTEM_MEMORY_PRESSURE|PROCESS_BUDGET_BUSY|PROBE_DEFERRED|CLI_CONCURRENCY_LIMIT|NO_ENABLED_ACCOUNTS|NO_ISOLATED_ACCOUNT|DOUBAO_ACCOUNT_UNAVAILABLE|DOUBAO_VAULT_MISMATCH|SESSION_ACCOUNT_MISMATCH|READ_ONLY_MODE_REJECTED|MOUNT_UNAVAILABLE|GATEWAY_UNUSED)\]/i;
 const REASONING_OPTION = "(?:model[ _-]+reasoning|reasoning(?:[ _-]+(?:effort|level|parameter|setting|mode))?|effort|thought[_ -]level|thinking[_ -]?effort)";
 const REASONING_ERROR = new RegExp(
   `\\b(?:invalid|unsupported|unrecognized|unknown)\\s+(?:parameter\\s+)?["']?${REASONING_OPTION}\\b|` +
@@ -76,6 +93,22 @@ export function isAccountAuthFailure(error) {
 
 export function isUpstreamQueuedStatus(activity) {
   return activity?.type === "status" && QUEUED_STATUS.test(activity.detail || activity.summary || "");
+}
+
+/** Local host resource / budget / vault faults must never be blamed on a model or account circuit. */
+export function isLocalResourceOrHostFault(error) {
+  if (!error) return false;
+  if (error.localFault === true || error.noEnabledAccounts === true) return true;
+  if (error.status === "system_memory_pressure") return true;
+  const code = typeof error.code === "string" ? error.code : "";
+  if (code && LOCAL_RESOURCE_FAULT_CODES.has(code)) return true;
+  return LOCAL_RESOURCE_FAULT_RE.test(failureText(error));
+}
+
+export function isBadRequestError(error) {
+  if (!error) return false;
+  const status = error.status ?? error.statusCode ?? error.response?.status;
+  return Number(status) === 400 || CHANNEL_BAD_REQUEST_RE.test(failureText(error));
 }
 
 export function isQueuedFailure(error) {
@@ -142,7 +175,8 @@ export function realResetMs(error, resetWindows, now) {
  * invalid/oversized 400 requests and silent/stalled child agents must stay on the check-in path.
  */
 export function classifyChannelFailure(err) {
-  if (!err || err.isPromptTimeout || err.isInterrupted || isQueuedFailure(err) || isUnsupportedReasoning(err)) return null;
+  if (!err || err.isPromptTimeout || err.isInterrupted || isQueuedFailure(err) ||
+      isUnsupportedReasoning(err) || isLocalResourceOrHostFault(err)) return null;
   const text = failureText(err);
   const status = err.status ?? err.statusCode ?? err.response?.status;
   if (err.isQuotaDepleted || Number(status) === 402 || /\b(?:http|status|code)\D{0,8}402\b/i.test(text) ||
@@ -158,7 +192,7 @@ export function classifyChannelFailure(err) {
 
 export function countsTowardCircuit(error, failure) {
   if (!error || error.isPromptTimeout || error.isInterrupted || error.guardHeld || error.noEnabledAccounts ||
-      isQueuedFailure(error) || isUnsupportedReasoning(error)) return false;
+      isQueuedFailure(error) || isUnsupportedReasoning(error) || isLocalResourceOrHostFault(error)) return false;
   if (failure) return failure !== "auth";
   const text = failureText(error);
   return !CHANNEL_CANCEL_RE.test(text) && !CHANNEL_BAD_REQUEST_RE.test(text);

@@ -145,6 +145,17 @@ export async function handleCliAndProfiles(ctx, req, res, url, segments) {
     }
   }
 
+  if (id && action === "models" && segments[4] === "refresh" && segments.length === 5 && req.method === "POST") {
+    const result = await orchestrator.refreshCliModels(id);
+    if (result.status === "unknown_engine") {
+      sendJson(res, 404, { ok: false, error: "Unknown CLI engine" });
+      return true;
+    }
+    // Return the updated light snapshot immediately, even if an ordinary state GET is in flight.
+    sendJson(res, 200, { ...result, engineId: id, ...(result.ok && { state: await buildStatePayload(false, false) }) });
+    return true;
+  }
+
   if (id && action === "whitelist" && req.method === "POST") {
     const body = await readJsonBody(req);
     if (!body.ok) { sendJson(res, body.status, { ok: false, error: body.error }); return true; }

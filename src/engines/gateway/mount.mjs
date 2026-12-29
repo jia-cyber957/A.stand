@@ -1,4 +1,5 @@
 import { getCliManifest } from "../../core/cli-catalog/manifest.mjs";
+import { isLocalResourceOrHostFault } from "../../core/error-classify.mjs";
 import { MOUNTS } from "../../core/store/routing-policy.mjs";
 import { CodexEngine } from "../codex.mjs";
 import { ClaudeCodeEngine } from "../claude-code.mjs";
@@ -81,10 +82,9 @@ export async function runMounted(job,store,opts,make=factory) {
     return {...result,quotaUsage:undefined,text:sanitize(result.text),resolvedModel:model.modelName};
   } catch(error) {
     if(error?.guardHeld) throw Object.assign(new Error("Gateway subprocess did not exit cleanly"),{guardHeld:true});
-    // Red-zone backpressure must keep its `code` so the orchestrator never mistakes it for a
-    // model/channel failure (no cooldown, no circuit breaker).
-    if(error?.code==="SYSTEM_MEMORY_PRESSURE") throw error;
-    if(error?.message?.startsWith("[GATEWAY_UNUSED]")) throw error;
+    // Local resource / memory pressure faults must keep their `code` so the orchestrator never
+    // mistakes them for a model/channel failure (no cooldown, no circuit breaker).
+    if(isLocalResourceOrHostFault(error)) throw error;
     throw new Error("API 挂载未完成（"+model.engine+"），请核对渠道、模型与 CLI 支持。未回退至订阅。");
   } finally {
     running.delete(job);

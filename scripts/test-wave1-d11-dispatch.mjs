@@ -83,6 +83,8 @@ await test("short throttling, empty turns and first 5xx return diagnostics witho
     if (current) throw current;
     return { sessionId: model.id };
   });
+  // Isolate single-model transient behavior without #77 cross-queue failover.
+  ctx.store.updateTopSettings({ autoFallbackOnLimit: false });
   for (const error of errors) {
     current = error;
     const result = await ctx.ask();
@@ -98,6 +100,8 @@ await test("short throttling, empty turns and first 5xx return diagnostics witho
 
 await test("three consecutive failures open the selected account circuit for fifteen minutes", TIMEOUT, async (t) => {
   const ctx = relayFixture(t, async () => { throw new Error("CLI exited with code=4"); });
+  // Isolate single-model 3-strike circuit breaker without #77 cross-queue failover.
+  ctx.store.updateTopSettings({ autoFallbackOnLimit: false });
   const before = Date.now();
   let lastJobId;
   for (let index = 1; index <= 3; index++) {
@@ -273,6 +277,8 @@ await test("exhausting current model accounts yields a snapshot and a later disp
     if (model.id === PRIMARY) throw new Error("HTTP 429 retry after 90 seconds; quota exhausted");
     return { sessionId: "explicit-new-task" };
   });
+  // Strict single-model mode (autoFallbackOnLimit: false) returns snapshots instead of auto-walking the queue.
+  ctx.store.updateTopSettings({ autoFallbackOnLimit: false });
   const started = await ctx.ask({ waitSec: 0 });
   assert.equal(started.modelId, PRIMARY);
   const failed = await ctx.relay.poll(started.jobId, { waitSec: 3 });
@@ -639,8 +645,9 @@ for (const failRetry of [false, true]) {
       assert.deepEqual(prompts[0].prompt, prompts[1].prompt);
       const options = (sessionId) => requests.filter(({ method, params }) =>
         method === "session/set_config_option" && params.sessionId === sessionId).map(({ params }) => [params.configId, params.value]);
-      assert.deepEqual(options("session-1"), [["model", model.modelName], ["mode", "default"]]);
-      assert.deepEqual(options("session-2"), [["model", model.modelName], ["mode", "default"]]);
+      // set_mode already applied the mode and this fixture advertises no `mode` config option.
+      assert.deepEqual(options("session-1"), [["model", model.modelName]]);
+      assert.deepEqual(options("session-2"), [["model", model.modelName]]);
     } finally {
       assert.equal((await engine.shutdown()).verified, true);
     }

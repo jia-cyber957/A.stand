@@ -50,9 +50,13 @@ export function fallbackNotice(job) {
   return job.channelName + " · " + job.fallbackChain.at(-1).fromModelName + " → " + job.modelDisplayName;
 }
 
-export function safeRefusal(err, observed, job) {
+// The queue and the tier may name the same API. Neither route may replay a turn
+// with side effects, or infer a pre-execution quota refusal from message text.
+export function canReplayFailure(err, job, quotaFailure) {
+  if (job.sessionId || job.requestedSessionId || job.softSteer || job.softSteerRounds ||
+      job.interruptRequested || job.teardownUnverified || job.status !== "running" ||
+      err?.isPromptTimeout || err?.isInterrupted || err?.partialText || err?.turnStarted === true) return false;
+  if (!quotaFailure) return true;
   const status = Number(err?.status ?? err?.statusCode ?? err?.response?.status);
-  return !observed && !job.sessionId && !job.requestedSessionId && !job.softSteer &&
-    !job.interruptRequested && !job.softSteerRounds && !job.teardownUnverified && job.status === "running" &&
-    !err.isPromptTimeout && (status === 429 || err.turnStarted === false || err.notStarted === true);
+  return status === 429 || err?.turnStarted === false || err?.notStarted === true;
 }

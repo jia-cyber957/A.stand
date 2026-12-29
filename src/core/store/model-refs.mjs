@@ -1,3 +1,5 @@
+import { isLegacyDefaultModelId, legacyDefaultEngine } from "../downstream/catalog.mjs";
+export { isLegacyDefaultModelId, legacyDefaultEngine };
 import { splitSlot } from "../queue-key.mjs";
 import crypto from "node:crypto";
 import { API_PROVIDERS, CLI_DEFAULT_MODELS_MAP, CLI_ENGINES_META } from "../constants.mjs";
@@ -21,28 +23,6 @@ export function assertCustomId(id) {
 
 export function isRetiredCliModelId(id) {
   return id === "cli-agy-default" || (typeof id === "string" && id.startsWith(`cli:${RETIRED_CLI_ENGINE_ID}:`));
-}
-
-// ── Pool A #53: legacy `*-default` virtual slots ────────────────────────────
-// One-version read-only compatibility ONLY. New writes must never produce these
-// ids (see top-settings / MCP rejection). `isDefault` on a real discovered model
-// stays valid as recommendation metadata; it is never a model id.
-const LEGACY_ENGINE_BY_FIXED_ID = {
-  "cli-codex-default": "codex",
-  "cli-claude-default": "claude-code",
-  "cli-agy-default": RETIRED_CLI_ENGINE_ID,
-};
-
-export function legacyDefaultEngine(id) {
-  if (typeof id !== "string") return "";
-  if (Object.hasOwn(LEGACY_ENGINE_BY_FIXED_ID, id)) return LEGACY_ENGINE_BY_FIXED_ID[id];
-  const m = /^cli:([^:]+):default$/.exec(id.trim());
-  return m ? m[1] : "";
-}
-
-/** True for every retired virtual-default slot. Account `profileId:"default"` is NOT a model id and never matches. */
-export function isLegacyDefaultModelId(id) {
-  return Boolean(legacyDefaultEngine(id));
 }
 
 function catalogModels(catalog) {

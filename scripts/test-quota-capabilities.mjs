@@ -195,20 +195,21 @@ test("real main and tray routes share one read-only projection, including offlin
   const main = () => get(handleQuotasAndPlugins, "quotas");
   const tray = () => get(handleLazyState, "tray-summary");
   const items = (await main()).items;
-  assert.deepEqual((await tray()).quotaItems, items.filter(row => row.inQueue));
+  assert.deepEqual((await tray()).quotaItems, items.filter(row => row.engineId === "opencode"));
   assert.equal(items.find(row => row.engineId === "opencode").windows.length, 3);
   assert.equal(items.find(row => row.engineId === "junie").status, "unsupported");
   assert.equal(items.some(row => row.engineId === "gemini"), false);
   assert.equal(items.filter(row => row.inQueue).length, 2);
   queue[0].modelName = "opencode/model-free";
-  assert.deepEqual((await tray()).quotaItems.map(row => row.engineId), ["junie"]);
+  assert.deepEqual((await tray()).quotaItems, [], "unsupported accounts never occupy a quota cell");
+  queue[0].modelName = "opencode-go/demo";
   plugins.list = async () => { throw new Error("fixture failure"); };
   assert.equal((await main()).ok, true);
-  assert.deepEqual((await tray()).quotaItems, (await main()).items.filter(row => row.inQueue),
+  assert.deepEqual((await tray()).quotaItems, (await main()).items.filter(row => row.inQueue && row.displayMode !== "none"),
     "a failed plugin must not bring down or skew the tray");
   plugins.list = async () => [];
   plugins.quotaBindings = () => { throw new Error("binding failure"); };
-  assert.deepEqual((await tray()).quotaItems, (await main()).items.filter(row => row.inQueue));
+  assert.deepEqual((await tray()).quotaItems, (await main()).items.filter(row => row.inQueue && row.displayMode !== "none"));
 });
 
 test("packaging includes five digest-checked packages and Windows PTY", async () => {

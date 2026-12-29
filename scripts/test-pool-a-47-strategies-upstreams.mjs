@@ -398,7 +398,7 @@ test("#47 strategy modal: dual dispatch controls present, no 0 button, disabled/
   assert.match(offHtml, /多路唤醒方式/);
   assert.match(offHtml, /成批统一/);
   assert.match(offHtml, /逐个即时/);
-  assert.match(offHtml, /单 CLI 最大并发/);
+  assert.match(offHtml, /单队列条目最大并发/);
   assert.match(offHtml, /已关闭，按下方提示词自由控制/);
   assert.doesNotMatch(offHtml, /data-value="0"/, "concurrency 0 button must never render");
   for (const n of [1, 2, 3]) assert.match(offHtml, new RegExp(`data-value="${n}"[^>]*disabled`), `concurrency ${n} disabled while off`);
@@ -406,7 +406,7 @@ test("#47 strategy modal: dual dispatch controls present, no 0 button, disabled/
   const onHtml = renderStrategyModal({ type: "strategy", id: "balanced", saving: false, draft: {
     ...base, wakeupMode: "individual", maxConcurrencyPerCliEnabled: true, maxConcurrencyPerCli: 2,
   } });
-  assert.match(onHtml, /每个 CLI 最多同时跑 2 路/);
+  assert.match(onHtml, /每个队列模型条目最多同时跑 2 路/);
   assert.match(onHtml, /data-action="strategy-concurrency" data-value="2" aria-pressed="true"/);
   assert.doesNotMatch(onHtml, /data-value="0"/);
 });

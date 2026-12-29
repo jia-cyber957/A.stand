@@ -185,7 +185,7 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
       "__proto__": 5,
       "constructor": 2,
       "prototype": 1,
-      "${"k".repeat(129)}": 2
+      "${"k".repeat(513)}": 2
     }`);
     const out = normalizeCliConcurrencyLimits(raw);
     assert.deepEqual(out, { codex: 3, spaced: 4, huge: 16, tiny: 1 });
@@ -450,13 +450,13 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
   }));
 
   // -------------------------------------------------------------------------
-  // 6. Per-CLI / Per-Channel hard concurrency limit
+  // 6. Per-entry hard concurrency limit
   // -------------------------------------------------------------------------
-  await test("per-CLI and per-channel buckets cap concurrency independently and overrides beat the strategy default",
+  await test("per-entry buckets cap concurrency independently and only entry-key overrides beat the strategy default",
     { timeout: 20_000 }, fixture(async (root) => {
       const store = new RelayStore(path.join(root, "data"));
-      store.updateTopSettings({ maxConcurrency: 6, cliConcurrencyLimits: { "channel:ch1": 2 } });
-      assert.deepEqual(store.settings.cliConcurrencyLimits, { "channel:ch1": 2 });
+      store.updateTopSettings({ maxConcurrency: 6, cliConcurrencyLimits: { "channel:ch1": 2, "cli:codex": 3, "codex": 4 } });
+      assert.deepEqual(store.settings.cliConcurrencyLimits, { "channel:ch1": 2, "cli:codex": 3, "codex": 4 });
       store.settings = {
         ...store.settings,
         smartStrategies: store.settings.smartStrategies.map((strategy) => ({
@@ -468,10 +468,20 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
       const codexModel = { id: "cli:codex:gpt-5-codex", engine: "codex", name: "Codex" };
       const claudeModel = { id: "cli:claude-code:sonnet", engine: "claude-code", name: "Claude" };
       const channelModel = { id: "channel:ch1:gpt", engine: "codex", channelId: "ch1", channelName: "Ch1" };
-      assert.equal(cliConcurrencyBucket(codexModel).key, "cli:codex");
-      assert.equal(cliConcurrencyBucket(channelModel).key, "channel:ch1");
-      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "strategy default");
-      assert.equal(resolveCliConcurrencyLimit(store, channelModel), 2, "explicit override wins");
+      assert.equal(cliConcurrencyBucket(codexModel).key, "entry:cli:codex:gpt-5-codex");
+      assert.equal(cliConcurrencyBucket(channelModel).key, "entry:channel:ch1:gpt");
+      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "legacy cli:<engine> / <engine> keys ignored; strategy default applies");
+      assert.equal(resolveCliConcurrencyLimit(store, channelModel), 1, "legacy channel:<id> key ignored; strategy default applies");
+
+      // Only per-entry keys (bucket.key / queueKey / modelId) override the strategy default.
+      store.updateTopSettings({
+        cliConcurrencyLimits: {
+          ...store.settings.cliConcurrencyLimits,
+          [cliConcurrencyBucket(channelModel).key]: 2,
+        },
+      });
+      assert.equal(resolveCliConcurrencyLimit(store, channelModel), 2, "entry-key override beats strategy default");
+      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "entry-key override does not leak to other entries");
 
       const owner = {
         store,
@@ -512,27 +522,27 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
       };
       const ask = (model) => admission.withAdmission.call(owner, { waitSec: 0 }, launch(model));
 
-      // Same CLI, two concurrent asks: the first starts, the second is blocked.
+      // Same queue entry, two concurrent asks: the first starts, the second is blocked.
       const [first, second] = await Promise.all([ask(codexModel), ask(codexModel)]);
       assert.equal(first.started, true);
-      assert.equal(first.bucket, "cli:codex");
+      assert.equal(first.bucket, "entry:cli:codex:gpt-5-codex");
       assert.equal(second.blocked, true);
       assert.equal(second.status, "cli_concurrency_limit");
       assert.equal(second.code, "CLI_CONCURRENCY_LIMIT");
       assert.equal(second.limit, 1);
 
-      // A simultaneous ask on a DIFFERENT CLI is an independent bucket.
+      // A simultaneous ask on a DIFFERENT queue entry is an independent bucket.
       const [different, blockedAgain] = await Promise.all([ask(claudeModel), ask(codexModel)]);
       assert.equal(different.started, true);
-      assert.equal(different.bucket, "cli:claude-code");
+      assert.equal(different.bucket, "entry:cli:claude-code:sonnet");
       assert.equal(blockedAgain.blocked, true);
       assert.equal(blockedAgain.running, 1, "the still-running codex job holds its bucket");
 
-      // The explicit channel override (2) beats the strategy default (1).
+      // The entry-key override (2) beats the strategy default (1).
       const [c1, c2] = await Promise.all([ask(channelModel), ask(channelModel)]);
       assert.equal(c1.started, true);
       assert.equal(c2.started, true);
-      assert.equal(c1.bucket, "channel:ch1");
+      assert.equal(c1.bucket, "entry:channel:ch1:gpt");
       const c3 = await ask(channelModel);
       assert.equal(c3.blocked, true);
       assert.equal(c3.code, "CLI_CONCURRENCY_LIMIT");
@@ -734,6 +744,7 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
         });
         const over = renderSettingsPage();
         assert.match(over, /<input[^>]*min="1"[^>]*max="16"[^>]*data-number-key="maxConcurrency"/);
+        assert.match(over, /data-action="toggle-bool"[^>]*data-key="memoryProtectionEnabled"/);
         assert.match(over, /本机推荐：4 路/);
         assert.match(over, /data-action="redetect-concurrency"/);
         assert.match(over, /class="setting-warn-hint"/);

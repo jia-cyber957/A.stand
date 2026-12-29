@@ -1,17 +1,16 @@
-import { normalizeWorkspaceKey } from "../paths.mjs";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import { appendJobLog } from "../store/job-files.mjs";
 import {
   classifyChannelFailure,
   describeCooldown,
   preflightCodexQuotaCooldowns,
   turnDiagnostic,
 } from "../model-cooldown.mjs";
-import { initialLongRunGoal } from "../gatekeeper.mjs";
+import { isLocalResourceOrHostFault } from "../error-classify.mjs";
 import { isModelChannelEnabled, isModelEnabledForDispatch, MODEL_ENABLE_GUIDANCE } from "../store/models.mjs";
 import { isEngineUpgrading, engineLockKind } from "../cli-install/upgrade-lock.mjs";
-import { sanitizeConversationId } from "./admission.mjs";
+import { releaseJobWriters, sanitizeConversationId } from "./admission.mjs";
 import { modelCooldown, modelHasRunnableAccount } from "./cli-account-rotation.mjs";
 import { describeDispatchFailure } from "./dispatch.mjs";
 import { buildLocalHandoffBrief } from "./handoff-brief.mjs";
@@ -183,73 +182,15 @@ export function createReviewMethods(ops) {
         );
         const existingSessionId = canReuse ? cleanRequestedSid : null;
 
-        const bucketReservation = ops(this).reserveCliBucket(model);
-        if (bucketReservation.blocked) return bucketReservation;
-
-        const launch = () => {
-        const writeKey=normalizeWorkspaceKey(workDir);
-        if(this.activeWriters.has(writeKey)) return {blocked:true,status:"workspace_busy",text:"A job is already writing to this workspace."};
-        const jobId = `rev_${crypto.randomBytes(4).toString("hex")}`;
-        const logPath = path.join(this.store.dataDir, "jobs", `${jobId}.log`);
-
-        const now = Date.now();
-        const job = {
-          jobId,
-          role: "oracle",
-          slot: "default",
-          title: requestedExisting?.title || sessionTitle,
-          promptPreview: reviewPrompt.trim().slice(0, 4000),
-          longRunGoal: initialLongRunGoal(reviewPrompt),
-          taskSummary: String(instructions || sessionTitle || `Review ${targetType}`).replace(/\s+/g, " ").trim().slice(0, 1200),
-          cwd: workDir,
-          ...(conversationId && { conversationId }),
-          ...(clientAttribution && { client: clientAttribution }),
-          ...idempotency,
-          selectionMode: selection.mode,
-          requestedEffort: reviewEffort,
-          appliedEffort: "",
-          engine: engineId,
-          modelId: model.id,
-          modelDisplayName: ops(this).displayModelName(model),
-          channelName: model.channelName || "",
-          concurrencyBucket: bucketReservation.bucket.key,
-          ...(model.channelId && { channelId: model.channelId }),
-          ...(accountProfileId && { accountProfileId }),
-          sessionId: existingSessionId || "",
-          status: "running",
-          startedAt: now,
-          lastActivityAt: now,
-          lastCheckinAt: now,
-          lastLongRunAt: now,
-          lastSummary: "",
-          logPath,
-          outputPath: ops(this).outputPath(jobId),
-          activities: [],
-          result: null,
-          error: null,
-          waiters: [],
-        };
-        job.quotaTarget = {
-          engine: engineId,
-          channelId: model.channelId,
-          profileId: existing?.profileId || accountProfileId || "default",
-        };
-        ops(this).persistInitialJob(job, `[${new Date().toISOString()}] Review ${jobId} started (oracle:default, target=${targetType}, cwd=${workDir})\n`);
-        this.jobs.set(jobId, job);
-        bucketReservation.release();
-        this.activeWriters.set(writeKey,jobId);
-        release({ jobId });
-        ops(this).emitStateChange("job_status", { jobId });
-
-        ops(this).startStallGatekeeper(job);
-        const runPromise = (async () => {
+        const runReview = async (job) => {
+          const { jobId } = job;
           let settleAccount;
           let handoffNote = "";
           try {
             try {
-          let observed=false;
-          const onSessionReady = (sid) => {observed=true; return ops(this).onSessionReady(job, sid);};
-          const onActivity = attachTurnSigToJob(job, (ev) => { observed=true;return ops(this).recordActivity(job,ev); });
+              let observed = false;
+              const onSessionReady = (sid) => { observed = true; return ops(this).onSessionReady(job, sid); };
+              const onActivity = attachTurnSigToJob(job, (ev) => { observed = true; return ops(this).recordActivity(job, ev); });
               const turn1Rules = ops(this).roleTurn1Rules(roleCfg, "oracle", !canReuse);
               const reviewOptions = {
                 cwd: workDir,
@@ -261,7 +202,7 @@ export function createReviewMethods(ops) {
                 customRules: canReuse ? undefined : turn1Rules,
                 target,
                 mayReplay: () => !observed && !job.interruptRequested,
-            beforeAccountAttempt: () => {
+                beforeAccountAttempt: () => {
                   if (job.status !== "running" || job.interruptRequested) throw new Error("Interrupt requested");
                 },
                 isAttemptCurrent: () => job.status === "running" && !job.interruptRequested,
@@ -292,7 +233,7 @@ export function createReviewMethods(ops) {
                     cwd: workDir,
                     lastOutput: job.activities.filter(({ kind }) => kind === "output").at(-1)?.detail,
                   });
-                  fs.appendFileSync(job.logPath, `\n[Same-model account handoff]\n${brief}\n`, "utf8");
+                  appendJobLog(job.logPath, `\n[Same-model account handoff]\n${brief}\n`);
                   const logPath = ops(this).exportHandoffLog(job);
                   const notice = `The previous account stopped (${rotation?.reason || channelFailureLabel(classifyChannelFailure(error))}). ` +
                     `Its task log is at ${logPath}. Continue the same review target with this handoff context.`;
@@ -439,7 +380,7 @@ export function createReviewMethods(ops) {
                 return;
               }
               const failureKind = classifyChannelFailure(err);
-              if (err?.code !== "SYSTEM_MEMORY_PRESSURE") {
+              if (!isLocalResourceOrHostFault(err)) {
                 job.failureClass = this.modelCooldowns.recordFailure(model, failureKind, err, engine, accountScope, settleAccount);
                 // Refresh exactly the account that failed, never the default slot.
                 const quotaModel = { engine: engineId, channelId: model.channelId };
@@ -459,38 +400,62 @@ export function createReviewMethods(ops) {
               if (job.status === "running") ops(this).markJobTerminal(job, "failed", failure.text);
             }
           } finally {
-            if (this.activeWriters.get(writeKey)===jobId) this.activeWriters.delete(writeKey);
-          settleAccount?.({ isInterrupted: true });
+            releaseJobWriters(this.activeWriters, job);
+            settleAccount?.({ isInterrupted: true });
             job.stopGatekeeper?.();
             job.finishedAt = job.finishedAt || Date.now();
             ops(this).writeStatusSnapshot(job, { force: true });
             for (const w of job.waiters) w();
             job.waiters = [];
           }
-        })();
+        };
 
-        if (waitSec === 0) {
-          return {
-            status: "started",
-            jobId,
-            role: "oracle",
-            slot: "default",
-            engine: job.engine,
-            modelId: job.modelId,
-            selectionMode: selection.mode,
-            logPath,
-            outputPath: job.outputPath,
-            sessionId: job.sessionId || "",
-            ...(conversationId && { conversationId }),
-            text: ops(this).asyncLaunchText(
-              `[Started · async] Review job ${jobId} (oracle:default · ${job.engine}) launched in background.`,
-              job,
-              selection.notes
-            ),
-          };
-        }
+        const bucketReservation = ops(this).reserveCliBucket(model);
+        if (bucketReservation.blocked) return bucketReservation;
 
-        return ops(this).waitWithCheckins(job, runPromise, { explicitWaitSec: waitSec, deadline, onHeartbeat });
+        const launch = () => {
+          const { writerKeys, busyWriter } = ops(this).jobWorkspace(workDir);
+          if (busyWriter()) {
+            return { blocked: true, status: "workspace_busy", text: "A job is already writing to this workspace." };
+          }
+          const jobId = `rev_${crypto.randomBytes(4).toString("hex")}`;
+          const job = ops(this).registerJob({
+            jobId, role: "oracle", slot: "default", title: requestedExisting?.title || sessionTitle,
+            prompt: reviewPrompt, summary: instructions || sessionTitle || ("Review " + targetType),
+            cwd: workDir, conversationId, clientAttribution, idempotency,
+            selectionMode: selection.mode, requestedEffort: reviewEffort, model, accountProfileId,
+            sessionId: existingSessionId || "", writerKeys, bucketReservation, release,
+            logHeader: `[${new Date().toISOString()}] Review ${jobId} started (oracle:default, target=${targetType}, cwd=${workDir})\n`,
+            details: {
+              quotaTarget: { engine: engineId, channelId: model.channelId, profileId: existing?.profileId || accountProfileId || "default" },
+            },
+          });
+
+          ops(this).startStallGatekeeper(job);
+          const runPromise = runReview(job);
+
+          if (waitSec === 0) {
+            return {
+              status: "started",
+              jobId,
+              role: "oracle",
+              slot: "default",
+              engine: job.engine,
+              modelId: job.modelId,
+              selectionMode: selection.mode,
+              logPath: job.logPath,
+              outputPath: job.outputPath,
+              sessionId: job.sessionId || "",
+              ...(conversationId && { conversationId }),
+              text: ops(this).asyncLaunchText(
+                `[Started · async] Review job ${jobId} (oracle:default · ${job.engine}) launched in background.`,
+                job,
+                selection.notes
+              ),
+            };
+          }
+
+          return ops(this).waitWithCheckins(job, runPromise, { explicitWaitSec: waitSec, deadline, onHeartbeat });
         };
         try {
           return gate ? await gate(launch) : launch();

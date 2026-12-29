@@ -1,9 +1,10 @@
-import { engineIconSvg, iconSvg } from "../../core/icons.js";
+import { iconSvg } from "../../core/icons.js";
 import { bilingual, esc, fmtElapsedSec, roleName } from "../../core/formatting.js";
-import { engineLabel, shortEngineLabel } from "../../core/model-catalog.js";
+import { shortEngineLabel } from "../../core/model-catalog.js";
 import { queueQuotaItems } from "../../core/quota-store.js";
-import { renderQuotaWidget } from "../../core/quota-widget.js";
-import { api, initializeUiToken } from "../../core/ui-runtime.js";
+import { renderQuotaMarkCell } from "../../core/queue-quota.js";
+import { hideTooltipPortal } from "../../core/tooltip-portal.js";
+import { api, initializeUiToken, loadPreferences } from "../../core/ui-runtime.js";
 import { setState, state, ui } from "../../core/ui-state.js";
 
 /**
@@ -23,14 +24,6 @@ const L = bilingual;
 let hint = "";
 /** Last height pushed to the native popover window; avoids redundant resize round-trips. */
 let fittedHeight = 0;
-
-function renderCell(item) {
-  const name = item.accountLabel || engineLabel(item.engineId) || item.provider || "";
-  return `<div class="tray-quota-cell" title="${esc(name)}">
-    ${renderQuotaWidget(item, { variant: "mark", icon: engineIconSvg(item.engineId || "api", 14), label: name, size: 26 })}
-    <span class="tray-quota-name">${esc(name)}</span>
-  </div>`;
-}
 
 /** Compact `角色 · 短标题 · 引擎 · 耗时` row; only the first three live tasks are shown. */
 function renderTaskRow(job) {
@@ -94,7 +87,7 @@ function renderTray(root) {
     : ui.quotaItems === null
     ? `<div class="tray-empty">${esc(ui.quotaLoading ? L("读取中…", "Reading…") : L("尚未读取额度", "Quota not read yet"))}</div>`
     : items.length
-        ? `<div class="tray-quota-grid">${items.map(renderCell).join("")}</div>`
+        ? `<div class="tray-quota-grid">${items.map(renderQuotaMarkCell).join("")}</div>`
         : `<div class="tray-empty">${esc(L("队列中暂无额度来源", "No quota source in the queue"))}</div>`;
 
   root.innerHTML = `<div class="tray-popover" role="dialog" aria-label="A.stand">
@@ -107,7 +100,7 @@ function renderTray(root) {
         aria-checked="${on}" aria-label="${esc(L("全局调度", "Global dispatch"))}" ${locked ? "disabled" : ""}></button>
     </header>
     <section class="tray-section">
-      <div class="tray-section-title">${esc(L("队列实时额度", "Live queue quota"))}</div>
+      <div class="tray-section-title">${esc(L("队列实时额度", "Queue Quota"))}</div>
       ${quotaBody}
     </section>
     <section class="tray-section tray-running">
@@ -155,6 +148,15 @@ export async function bootTrayPopover({ root }) {
     renderTray(root);
     if (tauri) requestAnimationFrame(() => fitNativeWindow(root));
   };
+  // A hidden WebView can outlive a change to the console's theme or privacy setting.
+  window.addEventListener("storage", () => {
+    const { theme, privacyMask } = ui;
+    loadPreferences();
+    if (theme === ui.theme && privacyMask === ui.privacyMask) return;
+    hideTooltipPortal();
+    document.documentElement.dataset.theme = ui.theme;
+    paint();
+  });
   ui.quotaLoading = true;
   paint();
 

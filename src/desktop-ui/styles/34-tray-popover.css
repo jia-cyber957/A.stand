@@ -1,6 +1,6 @@
 /* ==========================================================================
    #25 — Windows tray single-click popover (`?view=tray-popover`)
-   Compact card, circle-only quota cells, no gateway address anywhere.
+   Compact card, shared quota cells, no gateway address anywhere.
    ========================================================================== */
 
 body:has(.tray-popover) {
@@ -61,6 +61,8 @@ html[data-shell="browser"] .tray-popover {
   background: var(--bg-subtle);
 }
 
+.tray-section:has(.tray-quota-grid) { padding: 0; border: 0; background: transparent; }
+
 .tray-section-title {
   font-size: 11px;
   font-weight: 600;
@@ -77,35 +79,6 @@ html[data-shell="browser"] .tray-popover {
   align-items: center;
   justify-content: space-between;
   font-weight: 600;
-}
-
-.tray-quota-grid {
-  max-height: 78px;
-  overflow-y: auto;
-  display: grid;
-  /* Equal tracks that can shrink: a long account label never pushes cell 4 out of the card. */
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.tray-quota-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  min-height: 56px;
-  justify-content: center;
-  /* Prototype gives every quota cell its own crisp 1px theme border. */
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
-  background: var(--bg-elevated);
-}
-
-.tray-quota-name,
-.sidebar-quota-name {
-  /* Icon + amount only; the complete account name stays in the cell's title/aria-label. */
-  display: none;
 }
 
 .tray-empty {

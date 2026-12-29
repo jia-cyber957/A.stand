@@ -5,7 +5,7 @@ import { atomicWriteJson, cleanText, timingSafeEqualString } from "./clients-uti
 import { readConfigJson } from "./store/fs-utils.mjs";
 import { GENERIC_PRESET, matchClientPreset, newClientId, newClientToken, presetByKey } from "./clients-presets.mjs";
 import { buildClientSetupBundle } from "./clients-setup.mjs";
-import { normalizeWakeMode } from "./orchestrator/wake-mode.mjs";
+import { normalizeWakeMode } from "./upstream/wake-mode.mjs";
 
 export { CLIENT_PRESETS, matchClientPreset, newClientId, newClientToken, presetByKey } from "./clients-presets.mjs";
 

@@ -1,9 +1,7 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { formatLongRunScreening, GATEKEEPER_REASON_MAX, sanitizeHandoffText, suspendedOutput } from "../gatekeeper.mjs";
 import { RECOVER_ACTION_TEXT_MAX, lastMeaningfulAction } from "./job-activity.mjs";
-import { safeReadCheckpoint, writeAtomicJson } from "./job-persistence.mjs";
+import { checkpointPath, readJobText, safeReadCheckpoint, writeJobJson } from "../store/job-files.mjs";
 
 export function createCheckinReportMethods(ops, resolveWaitJobScript) {
   return {
@@ -68,7 +66,7 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
     },
 
     checkpointPath(jobId) {
-      return path.join(this.store.dataDir, "jobs", `${jobId}.checkpoint.json`);
+      return checkpointPath(this.store, jobId);
     },
 
     // Durable, idempotent checkpoint so a restarted waiter / restarted host can re-arm the interval.
@@ -102,8 +100,7 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
         firstAt: prior?.firstAt || Date.now(),
       };
       try {
-        fs.mkdirSync(path.dirname(ops(this).checkpointPath(job.jobId)), { recursive: true });
-        writeAtomicJson(ops(this).checkpointPath(job.jobId), checkpoint);
+        writeJobJson(ops(this).checkpointPath(job.jobId), checkpoint);
       } catch {}
       return checkpoint;
     },
@@ -140,12 +137,7 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
         ? `${labels.lastAction}: [${action.kind}] ${sanitizeHandoffText(action.text, 140)}`
         : `${labels.lastAction}: (none)`;
 
-      let fullLog = "";
-      try {
-        if (fs.existsSync(job.logPath)) {
-          fullLog = fs.readFileSync(job.logPath, "utf8");
-        }
-      } catch {}
+      const fullLog = readJobText(job.logPath);
 
       if (detail === "full") {
         const tail =

@@ -8,10 +8,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { findExtensibleCliDef } from "../src/core/cli-registry.mjs";
 import { RelayOrchestrator } from "../src/core/orchestrator.mjs";
 import { RelayStore } from "../src/core/store.mjs";
 import { TelemetryLogger } from "../src/core/telemetry.mjs";
 import { ensureCodexThread } from "../src/engines/codex/thread.mjs";
+import { UniversalAcpEngine } from "../src/engines/universal-acp.mjs";
 
 let nextThreadSeq = 1;
 
@@ -208,6 +210,78 @@ test("resumeJobId: explicit wider sandbox cannot relax a stricter checkpoint", {
   const fullCheckpoint = await seedCheckpoint(capped, { sandbox: "workspace-write" });
   const out = await runResume(capped, fullCheckpoint, "danger-full-access", { allowFullAccess: false });
   assert.equal(out.resumeParams.sandbox, "workspace-write");
+});
+
+// Grok's ACP descriptor has no enforced read-only mode. The adapter also has no
+// guaranteed way to clear an earlier permissionMode=bypassPermissions on load.
+async function seedGrokCheckpoint(t, sandbox) {
+  const harness = await makeHarness(t);
+  const { store, orchestrator, turnOptions } = harness;
+  store.updateTopSettings({ roles: { hephaestus: { queue: ["cli:grok:fixture"] } } });
+  const grok = new UniversalAcpEngine(findExtensibleCliDef("grok", []));
+  orchestrator.engines.grok = grok;
+  grok.runTurn = async (options) => {
+    turnOptions.push(options);
+    const sessionId = options.existingSessionId || "fixture-grok-session";
+    options.onSessionReady?.(sessionId);
+    return { sessionId, text: "fixture done", resolvedModel: "fixture-grok", elapsedMs: 2, usage: { cacheReported: false } };
+  };
+  const checkpoint = await seedCheckpoint(harness, { sandbox });
+  assert.equal(checkpoint.engine, "grok");
+  assert.equal(checkpoint.sandbox, sandbox);
+  const resume = {
+    cwd: checkpoint.cwd, role: checkpoint.role, resumeJobId: checkpoint.jobId,
+    prompt: "continue interrupted work", waitSec: 10, idempotencyKey: "resume-grok",
+  };
+  return { ...harness, checkpoint, resume };
+}
+
+for (const [reason, original, target] of [
+  ["explicit read-only", "workspace-write", "read-only"],
+  ["revoked global full access", "danger-full-access", "workspace-write"],
+  ["revocation during final strategy check", "danger-full-access", "workspace-write"],
+]) {
+  test(`resumeJobId: reject unsupported downgrade before dispatch (${reason})`, { timeout: 15_000 }, async (t) => {
+    const { store, orchestrator, turnOptions, dataDir, checkpoint, resume } = await seedGrokCheckpoint(t, original);
+    if (target === "read-only") resume.sandbox = target;
+    else if (reason === "revocation during final strategy check") {
+      resume.strategyVersion = 1;
+      resume.checkStrategy = async (launch) => {
+        if (!launch) return;
+        store.updateTopSettings({ allowHephaestusFullAccess: false });
+        return launch();
+      };
+    } else store.updateTopSettings({ allowHephaestusFullAccess: false });
+
+    const jobsDir = path.join(dataDir, "jobs");
+    const statusPath = path.join(jobsDir, `${checkpoint.jobId}.status.json`);
+    const before = fs.readFileSync(statusPath, "utf8");
+    const files = fs.readdirSync(jobsDir).sort();
+    const result = await orchestrator.ask(resume);
+    assert.equal(result.blocked, true, result.text);
+    assert.equal(result.status, "unsafe_resume");
+    for (const detail of ["[RESUME_SANDBOX_UNSUPPORTED]", "grok", original, target]) {
+      assert.ok(result.text.includes(detail), result.text);
+    }
+    assert.equal(turnOptions.length, 1, "only the original turn should have run");
+    assert.deepEqual([...orchestrator.jobs.keys()], [checkpoint.jobId]);
+    assert.equal(orchestrator.pendingAdmissions.size, 0);
+    assert.equal(orchestrator.pendingBucketAdmissions.size, 0);
+    assert.equal(orchestrator.idempotencyJobs.size, 0);
+    assert.equal(orchestrator.activeWriters.size, 0);
+    assert.deepEqual(fs.readdirSync(jobsDir).sort(), files);
+    assert.equal(fs.readFileSync(statusPath, "utf8"), before);
+  });
+}
+
+test("resumeJobId: unchanged sandbox can resume on an engine without downgrade support", { timeout: 15_000 }, async (t) => {
+  const { orchestrator, turnOptions, checkpoint, resume } = await seedGrokCheckpoint(t, "workspace-write");
+  const result = await orchestrator.ask({ ...resume, sandbox: "workspace-write" });
+  assert.equal(result.status, "completed", result.text);
+  assert.equal(turnOptions.length, 2);
+  assert.equal(turnOptions[1].existingSessionId, checkpoint.sessionId);
+  assert.equal(turnOptions[1].requireResume, true);
+  assert.equal(turnOptions[1].sandbox, checkpoint.sandbox);
 });
 
 test("non-resume sandbox rules remain unchanged", { timeout: 15_000 }, async (t) => {

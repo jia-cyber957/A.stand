@@ -1,6 +1,12 @@
 import readline from "node:readline";
 import { armAcpIdle } from "./lifecycle.mjs";
 
+export function initializeAcp(state, timeoutMs) {
+  return state.request("initialize", {
+    protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "agent-relay", version: "1.0.0" },
+  }, timeoutMs);
+}
+
 /** Attach line-delimited JSON-RPC to one ACP child. The adapter owns sessions and policy. */
 export function bindAcpTransport(state, {
   timeoutError, responseError, exitError, onExit, onMessage, selectPermission,

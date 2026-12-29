@@ -239,8 +239,8 @@ export class CodexEngine {
     return this.#withLease(() => readCodexRateLimits(this, this.#ctx(), force));
   }
 
-  async listModels(force = false) {
-    return this.#withLease(() => listCodexModels(this, this.#ctx(), force));
+  async listModels(force = false, options) {
+    return this.#withLease(() => listCodexModels(this, this.#ctx(), force, options));
   }
 
   async #ensureThread(options) {

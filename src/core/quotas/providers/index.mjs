@@ -1,3 +1,4 @@
+import { claudeStatusData } from "./claude.mjs";
 import { readOpenCodeQuota } from "./opencode.mjs";
 import { readQoderQuota } from "./qoder.mjs";
 import { readCodeBuddyQuota } from "./codebuddy.mjs";
@@ -13,6 +14,9 @@ import { readKimiMiMoQuota } from "./kimi-mimo.mjs";
 import { readKiroQuota } from "./kiro.mjs";
 import { readMiniMaxQuota } from "./minimax.mjs";
 import { readVolcArkQuota } from "./volc-ark.mjs";
+
+// Passive sources are never scheduled or asked to start a process.
+export const passiveProviders = Object.freeze({ "claude-code": claudeStatusData });
 
 export const officialProviders = Object.freeze({
   codex: { source: "official_rpc", read: readCodexQuota },

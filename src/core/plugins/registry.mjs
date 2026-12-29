@@ -1,4 +1,4 @@
-import { syncBundledPlugins } from "./bundled.mjs";
+import { pluginSummary, syncBundledPlugins } from "./bundled.mjs";
 import { runProfileCredits } from "./profile-credits.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -215,7 +215,7 @@ export class PluginRegistry {
     }
   }
 
-  async list() {
+  async list({ management = false } = {}) {
     await this.ready();
     if (!this.entries.size) return [];
     const configured = await this.credentials.configured();
@@ -226,7 +226,7 @@ export class PluginRegistry {
       const active = this.activity.get(id);
       const result = this.results.get(id);
       const managedDoubao = isTrustedDoubaoEntry(entry);
-      const doubao = managedDoubao ? await this.doubao.publicState(result) : null;
+      const doubao = managedDoubao ? await this.doubao.publicState(result, management) : null;
       const snapshots = entry.enabled ? (doubao?.snapshots ?? result?.snapshots ?? []) : [];
       const slots = id === MINIMAX_BROKER_PLUGIN_ID ? brokerConfigured : configured;
       const configuredSlots = entry.manifest.credentials.filter((slot) =>
@@ -237,6 +237,13 @@ export class PluginRegistry {
           authorizationOptions: doubao.authorizationOptions,
           credentials: entry.manifest.credentials.map(slot => ({ ...slot, internal: true })) }),
         sourceBound: Boolean(entry.sourcePath), bundled: this.bundled.has(id),
+        // Keep local paths and profile labels out of quota projections and MCP.
+        ...(management && {
+          ...pluginSummary(entry),
+          needsLocalSigning: !entry.specialApproved && entry.manifest.credentials.some(slot => slot.localSign),
+          sourcePath: entry.sourcePath || (this.bundled.has(id) ? `plugins/${id}` : this.paths.installed(id)),
+          ...(doubao && { needsCliLogin: !doubao.authorizationOptions.length, accountLabels: doubao.accountLabels }),
+        }),
         pendingUpdate: publicPending(entry.pendingUpdate),
         configuredSlots: configuredSlots.map((slot) => slot.id),
         publicConfiguredSlots: configuredSlots.filter((slot) => !slot.internal).map((slot) => slot.id),
@@ -317,6 +324,7 @@ export class PluginRegistry {
         if (moved) await fs.rename(trash, directory);
         throw error;
       }
+      this.bundled.delete(id);
       if (moved) await fs.rm(trash, { recursive: true, force: true });
     });
   }

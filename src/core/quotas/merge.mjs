@@ -1,16 +1,10 @@
 import { matchesBill } from "../queue-key.mjs";
-import { modelUsesCliQuota } from "../cli-catalog/quotas.mjs";
+import { modelUsesCliQuota, officialQuotaEngine } from "../cli-catalog/quotas.mjs";
 import { creditsScope } from "../plugins/profile-credits.mjs";
 import { doubaoSlotIdentity } from "../plugins/doubao-accounts.mjs";
-import { quotaExpiry, quotaScope } from "./schema.mjs";
+import { quotaDisplay, quotaExpiry, quotaScope } from "./schema.mjs";
 
-const MODES = new Set(["dual_ring", "single_ring", "value_only", "none"]);
-
-/** Column identity shared by `officialQuotaTargets`, the scheduler and the ledger. */
-export function officialQuotaEngine({ provider, region }) {
-  if (provider === "deepseek") return "deepseek-harness";
-  return provider === "kimi-mimo" ? region : provider;
-}
+export { officialQuotaEngine };
 
 /**
  * The host-verified identity of an official quota target.
@@ -63,7 +57,7 @@ export function resolvePluginBinding(evidence, targets) {
 }
 
 function item(target, snapshot, { engineId, pluginId = null, inQueue, refreshing }) {
-  const displayMode = MODES.has(snapshot?.displayMode) ? snapshot.displayMode : "none";
+  const windows = snapshot?.usageKnown === false || !Array.isArray(snapshot?.windows) ? [] : snapshot.windows;
   return {
     key: JSON.stringify([target.source, target.provider, target.region, target.profileId, target.accountScope]),
     source: target.source, pluginId, advisoryOnly: target.source === "plugin", engineId: engineId ?? null,
@@ -79,11 +73,8 @@ function item(target, snapshot, { engineId, pluginId = null, inQueue, refreshing
     message: snapshot?.message ?? (target.doubaoHint === "session" ? "豆包 CLI 2.38+ 会话已加密且无官方额度接口，暂无法读取额度" :
       target.doubaoHint === "missing" ? "缺少豆包登录快照，请在此账号重新登录" : null),
     observedAt: snapshot?.observedAt ?? null,
-    displayMode,
-    primaryPct: displayMode === "none" || displayMode === "value_only" ? null : snapshot?.primaryPct ?? null,
-    secondaryPct: displayMode === "dual_ring" ? snapshot?.secondaryPct ?? null : null,
-    valueText: displayMode === "value_only" ? snapshot?.valueText ?? null : null,
-    windows: Array.isArray(snapshot?.windows) ? snapshot.windows : [],
+    ...quotaDisplay(windows, snapshot?.status),
+    windows,
     ...quotaExpiry(snapshot || {}),
   };
 }
@@ -93,7 +84,8 @@ const officialSnapshot = (entry) => entry?.snapshot ?? entry?.row?.snapshot ?? n
 
 function isUsable(row) {
   const snapshot = officialSnapshot(row);
-  return Boolean(snapshot && snapshot.usageKnown === true && snapshot.status === "ok" && snapshot.displayMode !== "none");
+  return snapshot?.usageKnown === true && snapshot.status === "ok" &&
+    (row.item ?? quotaDisplay(snapshot.windows, snapshot.status)).displayMode !== "none";
 }
 
 /** Deterministic duplicate selection: a usable reading first, then the newest observation. */

@@ -88,6 +88,8 @@ test("directory install persists its source, syncs equal/lower permissions, pres
     await registry.install(preview.previewToken, true);
     const [before] = await registry.list();
     assert.equal(before.sourceBound, true);
+    assert.equal(before.sourcePath, undefined, "normal projections must not carry local paths");
+    assert.equal((await registry.list({ management: true }))[0].sourcePath, await fs.realpath(source));
     assert.equal(before.pendingUpdate, null);
     assert.equal(before.enabled, false);
     await registry.setEnabled("sync-fixture", true);
@@ -256,6 +258,8 @@ test("source scanning is explicit or timer-bound, never on the listing/SSE hot p
   } });
   try {
     await registry.install((await registry.preview(source)).previewToken, true);
+    assert.equal(reads.length, 2, "once for preview and once for exact-byte confirmation");
+    await assert.rejects(registry.preview("relative/plugin"), /absolute/);
     const baseline = reads.length;
     for (let i = 0; i < 5; i++) await registry.list();
     assert.equal(reads.length, baseline, "listing must not read a source file");
@@ -264,6 +268,38 @@ test("source scanning is explicit or timer-bound, never on the listing/SSE hot p
   } finally {
     await registry.close();
   }
+});
+
+test("preinstalled signing grants are tied to the installed bytes and never create source bindings", TIMEOUT, async t => {
+  const root = await temp(t);
+  const registry = new PluginRegistry(root, { bundledDir: path.resolve("plugins") });
+  t.after(() => registry.close());
+  const pluginId = "codearts-quota";
+  const view = async () => (await registry.list({ management: true })).find(p => p.id === pluginId);
+  assert.equal((await view()).needsLocalSigning, true);
+  const first = await registry.preview({ pluginId });
+  assert.equal(first.installedOnly, true);
+  assert.equal(first.requiresSpecialConfirmation, true);
+  await assert.rejects(registry.install(first.previewToken, true), /special permissions/);
+  const file = path.join(pluginPaths(root).installed(pluginId), "index.mjs");
+  const original = await fs.readFile(file);
+  await fs.appendFile(file, "\n// changed after preview");
+  await assert.rejects(registry.install(first.previewToken, true, true), /changed/);
+  await assert.rejects(registry.preview({ pluginId }), /changed/);
+  await fs.writeFile(file, original);
+  const second = await registry.preview({ pluginId });
+  await registry.install(second.previewToken, true, true);
+  const row = await view();
+  assert.equal(row.sourceBound, false);
+  assert.equal(row.needsLocalSigning, false);
+  assert.equal(row.enabled, false);
+  assert.equal(row.nameZh, "华为云 CodeArts 额度");
+  await assert.rejects(registry.preview({ pluginId }), /not bound/);
+  await registry.uninstall(pluginId);
+  const local = await registry.preview(path.resolve("plugins", pluginId));
+  await registry.install(local.previewToken, true, true);
+  assert.equal((await view()).bundled, false);
+  assert.equal((await view()).sourceBound, true);
 });
 
 test("local-signing packages require the second confirmation and keep legacy registries readable", { timeout: 30_000 }, async (t) => {

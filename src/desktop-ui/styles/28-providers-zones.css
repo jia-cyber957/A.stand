@@ -95,55 +95,66 @@
    #34 — 模型供应商分组、方案 A 未登录卡与 API 渠道堆叠列表
    ========================================================================== */
 
-/* 队列在用 / 已登录 严格 3 列网格（窄窗口降为 2 列 / 1 列，避免卡片内账号圆标挤压）。 */
-.pv-zone .pv-card-grid.pv-grid-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+/* The provider page owns its three sections, card headers and breakpoints. */
+.content:has(> [data-pv-node="providers"]) { background: #f7f8fa; padding-top: 20px; }
+html[data-theme="dark"] .content:has(> [data-pv-node="providers"]) { background: #0f1115; }
+.content-inner[data-pv-node="providers"] { max-width: 1140px; gap: 22px; }
+[data-pv-node="heading:providers"] { gap: 8px; flex-wrap: wrap; }
+[data-pv-node="heading:providers"] .section-title { font-size: 15px; }
+[data-pv-node="heading:providers"] .btn { height: 32px; padding: 0 13px; font-size: 12.5px; border-radius: 8px; }
+[data-pv-node="providers"] .section-sub { font: 12px var(--mono); }
+.pv-zone { display: flex; flex-direction: column; gap: 11px; }
+.pv-zone .section-head { gap: 7px; min-height: 0; }
+.pv-zone .section-title { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.pv-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1060px) {
+  .pv-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .pv-card-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (max-width: 1100px) {
-  .pv-zone .pv-card-grid.pv-grid-3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 720px) {
-  .pv-zone .pv-card-grid.pv-grid-3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* 有额度 → 极简居中圆点分隔线 ─── · ─── → 无额度 */
 .pv-quota-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 4px;
+  display: flex; align-items: center; gap: 10px; padding: 4px 2px;
+  font-size: 11px; font-weight: 500; color: var(--ink-3); letter-spacing: .02em;
 }
+.pv-quota-line { flex: 1; height: 1px; background: var(--border-strong); }
 
-/* #42a — high-contrast divider between quota / no-quota card groups (was --border at 70% dot). */
-.pv-quota-line {
-  flex: 1;
-  height: 1px;
-  background: var(--border-strong);
+.pv-card {
+  display: flex; align-items: flex-start; gap: 12px; min-width: 0; padding: 13px 14px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated);
+  transition: border-color .14s;
 }
-
-.pv-quota-dot {
-  width: 4px;
-  height: 4px;
-  flex: 0 0 4px;
-  border-radius: 50%;
-  background: var(--ink-2);
-  opacity: 1;
+.pv-card:hover, .pv-card:focus-within { border-color: var(--border-strong); }
+.pv-card-icon { position: relative; flex: none; display: grid; place-items: center; cursor: pointer; }
+.pv-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.pv-card-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; min-width: 0;
+  border: 0; padding: 0; background: transparent; color: var(--ink); cursor: pointer; text-align: left;
 }
+/* Let the source badge wrap before shortening the engine name. */
+.pv-card-label { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 5px; min-width: 0; }
+.pv-card-name { font-size: 13.5px; font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
+.pv-card-count { flex: none; white-space: nowrap; font-size: 11.5px; color: var(--ink-3); }
+.pv-source-badge {
+  flex: none; white-space: nowrap; font-size: 10.5px; font-weight: 550; line-height: 15px;
+  padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg-subtle); color: var(--ink-3);
+}
+.pv-card[data-quota="no"] { align-items: center; gap: 11px; padding: 11px 14px; cursor: pointer; }
+.pv-card[data-quota="no"]:hover { background: var(--bg-hover); }
+.pv-card[data-quota="no"] .pv-card-label { flex-direction: column; align-items: flex-start; gap: 1px; }
+.pv-card-sub { font-size: 11px; color: var(--ink-3); }
+.pv-card-icon .pv-account { position: absolute; inset: 0; cursor: pointer; }
+.pv-card .acc-dot.live { bottom: -2px; }
 
 /* 账号圆标：横向 Pointer Events 拖拽（touch-action 关闭触控滚动抢占）。 */
-.pv-card .pv-account {
+.pv-card [data-pv-drag] {
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 
-.pv-card .pv-account:active {
+.pv-card [data-pv-drag]:active {
   cursor: grabbing;
 }
 
@@ -203,26 +214,7 @@
   box-shadow: 0 0 0 2px var(--green-soft);
 }
 
-/* #42a — the positional label under the circle is gone: the circle itself speaks 主 / 备n. */
-
-/* 未登录 方案 A：3 列浅灰紧凑卡 + 右侧「登录」胶囊。 */
-.pv-zone .pv-signedout-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-@media (max-width: 1100px) {
-  .pv-zone .pv-signedout-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 720px) {
-  .pv-zone .pv-signedout-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
+/* 未登录保留紧凑浅灰卡和查看详情按钮。 */
 .pv-compact-card {
   cursor: pointer;
   display: flex;
@@ -269,6 +261,8 @@
 }
 
 .pv-compact-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 550;
   color: var(--ink-2);

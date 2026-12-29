@@ -1,66 +1,101 @@
 # A.stand v2
 
-> A.stand v2 is a resident local broker that turns official AI coding CLIs installed on the user's machine into persistent, isolated subagents for any MCP host. It runs one desktop console (Tauri 2 Windows tray + WebView2) and one loopback HTTP daemon at http://127.0.0.1:3426, exposing exactly four MCP tools. Subagent context (often 200K+ tokens) stays isolated; the Lead Agent receives a concise 1–3K summary. Prompt Cache hit rates of 95%–99.8% are read from real upstream billing counters, never estimated. Quotas from free, bundled, and subscription CLIs can share priority queues and rotate automatically on 429/5xx/401. A.stand never edits external CLI configuration files.
+> A.stand v2 is a resident local broker that turns official AI coding CLIs installed on the user's machine into persistent, isolated subagents for any MCP host. It runs one desktop console (Tauri 2 Windows tray + WebView2) and one loopback HTTP daemon at http://127.0.0.1:3426, exposing 7 MCP tools (3 core + 4 controlled management). Subagent context (often 200K+ tokens) stays isolated; the Lead Agent receives a concise 1–3K summary. Prompt Cache hit rates of 95%–99.8% are read from real upstream billing counters, never estimated. Quotas from free, bundled, subscription, and OpenAI-compatible API channels share priority queues with explicit failover boundaries. A.stand never edits downstream external CLI runtime configuration files during job execution.
 
 - License: Apache License 2.0
-- Runtime: Node.js >= 20 (Node.js >= 24.9.0 for DeepSeek Harness `dsh`)
+- Runtime: Node.js >= 20 (Node.js >= 24.9.0 for DeepSeek Harness `dsh` API-key/proxy models)
 - Repository: https://github.com/jia-cyber957/A.stand
-- Default daemon: http://127.0.0.1:3426
-- MCP endpoint: http://127.0.0.1:3426/mcp (Streamable HTTP, per-upstream bearer token)
-- stdio fallback: `node dist/stdio-bridge.mjs --url http://127.0.0.1:3426/mcp --token <YOUR_TOKEN>`
+- Default daemon: http://127.0.0.1:3426 (loopback only)
+- MCP endpoint: http://127.0.0.1:3426/mcp (Streamable HTTP, per-upstream bearer token; stdio bridge: `node dist/stdio-bridge.mjs --url http://127.0.0.1:3426/mcp --token <YOUR_TOKEN>`)
+- Default data dir: `~/.astand` (override with `ASTAND_DATA_DIR` or `--data-dir`; `--port 0` supported for ephemeral tests)
 
 ## Install and launch
 
 - Source daemon: `git clone https://github.com/jia-cyber957/A.stand.git && cd A.stand && npm install && npm run build && node dist/daemon.mjs`
+- Build outputs: `dist/daemon.mjs`, `dist/stdio-bridge.mjs`, `dist/wait-job.mjs`, `dist/desktop.html`.
 - Portable Windows tray: `npm run package:desktop` → `dist-desktop/A.stand/a-stand.exe`
-- Legacy Antigravity plugin (optional): `npm run install:antigravity`
+- Browser daemon mode: `http://127.0.0.1:3426/?uiToken=<UI_TOKEN>` (token stored in `<dataDir>/daemon.json`).
 - AI-agent executable playbook: https://github.com/jia-cyber957/A.stand/blob/main/AGENT_INSTALL.md
 
-## Architecture
+## Architecture and adapter contracts
 
-- Any MCP host (Antigravity, Claude Code, Cursor, Codex, Windsurf, WorkBuddy, VS Code, or generic MCP) connects to the resident daemon over Streamable HTTP or the stdio bridge.
-- Each upstream client receives its own client slot, token, and MCP session attribution.
-- The daemon binds to 127.0.0.1 only. The console API uses a separate UI token; `/api/health` is unauthenticated for supervisor probes.
-- Core components: desktop console, 4-tool MCP factory, orchestrator (master switch, concurrency, queues, cooldowns, doorbell, gatekeeper, crash recovery, Git worktrees), and engine adapters.
-- Engine adapters drive official CLIs in isolated profiles with ephemeral launch arguments and per-process environment variables. A.stand never edits `~/.codex/config.toml`, `~/.dsh/`, `~/.claude/`, `~/.gemini/antigravity-cli/`, or similar config files.
+- Any MCP host connects via Streamable HTTP or the stdio bridge. Each upstream client slot gets its own bearer token and `clientId` attribution; each MCP HTTP session also gets its own `mcpSessionId` (isolating idempotency keys, `status.activeJobs` ownership, and implicit-job `interrupt`/`steer` scope for multi-window hosts sharing one `clientId`).
+- 8 supported upstream hosts with declarative descriptors (`src/core/upstream-hosts/catalog.mjs`): Antigravity, Cursor, Codex, Claude Code, Windsurf, WorkBuddy, CodeBuddy, OpenCode. Other MCP clients connect manually or via prompt.
+- Unified upstream contract: read-only discovery (`missing`/`configured`/`outdated`/`conflict`), conflict-refusing controlled setup (writes only the `a-stand` MCP entry, `<!-- a-stand:start -->` rules block, and `skills/a-stand/` with backups and atomic publish), safe removal, and two wake modes.
+- Wake modes (`src/core/upstream/wake-mode.mjs`): `terminal_doorbell` (Mode A, Antigravity / Claude Code with `asyncBackgroundMode` ON: async `ask` returns jobId + zero-token `wait-job.mjs` doorbell that wakes the host terminal session) vs `mcp_long_poll` (Mode B, all other MCP hosts or async OFF: omitted `waitSec` defaults to bounded blocking wait up to 120s, or `waitSec=0` + `agent_relay_poll`; no automatic background wakeup promised). Precedence: explicit per-slot override > async OFF > doorbell capability.
+- Unified downstream contract: `src/core/downstream/execution.mjs` (protocol/resume capabilities, Windows `.cmd` shim unwrapping, spawning), `src/core/downstream/catalog.mjs` (model catalog normalization, dedupe, legacy virtual-default filtering), and `src/core/cli-catalog/*` + `src/core/quotas/*` (quota capability declarations and unified 4-mode projection).
+- Read-only audit: `node scripts/check-adapters.mjs` (`--json` optional) inspects local files, model/version caches, and quota caches for 8 upstream hosts and downstream adapters, plus fixed-sample checks of all 4 quota widget modes. Never dispatches jobs, launches vendor CLIs/logins/refreshes, or writes files; exits 1 on hard contract errors.
+- Core orchestrator: master switch (default OFF), unified job admission (`admission.mjs` persists initial snapshot before in-memory job registration and write-lock acquisition), per-directory write mutex, optional Git worktrees (`astand/<jobId>`), doorbell inspection, crash recovery, and loopback-only gateway mounts (`src/engines/gateway/*`).
 
-## MCP tools (exactly four)
+## MCP tools (exactly 7: 3 core + 4 controlled management)
 
-- `agent_relay_ask` — delegate to `oracle` or `hephaestus`; supports `slot`, `waitSec`, `worktree`, `modelId`, `resumeJobId`, `conversationId`.
+Core tools:
+
+- `agent_relay_ask` — delegate to `oracle` or `hephaestus` (`mode: "ask"` default; `mode: "review"` runs independent Oracle code review, keeping Codex native `review/start` with no cross-model fallback). Supports `slot`, `waitSec`, `worktree`, `modelId`, `sessionId`, `resumeJobId`, `effort`, `sandbox` (`workspace-write` / `read-only` / `danger-full-access` with hephaestus opt-in), `strategyVersion`, `idempotencyKey`, `conversationId`, and review `targetType`/`branch`/`sha`/`instructions`.
 - `agent_relay_poll` — wait on or inspect `jobId` / `jobIds`; `waitSec=0` plus `detail="full"` gives a non-blocking deep view.
-- `agent_relay_review` — independent Oracle review of uncommitted changes, a branch diff, a commit, or a custom scope.
-- `agent_relay_session` — `status`, `recover`, `ack`, `compact`, `fork`, `steer`, `interrupt`, `reset`.
+- `agent_relay_session` — `status`, `doctor`, `recover`, `ack` (`kind: "result_ack"` or `"user_accept"`), `compact`, `fork`, `steer`, `interrupt`, `reset`, `suspend_wait`.
 
-## Roles and queues
+Controlled management tools (human control > AI):
 
-- `oracle` (Chinese UI: 白泽) — advisor/reviewer who can write files; per-directory write mutex.
-- `hephaestus` (Chinese UI: 祝融) — workspace-write engineer; per-directory write mutex by default, optional Git worktree parallel writers on branch `astand/<jobId>`.
-- Choose an exact queue key from strategy status. Only unqueued accounts may replace a hard-limited account for the same CLI and role, before any configured T1/T2/T3 API fallback.
-- Full exhaustion returns `[ALL_ENGINES_EXHAUSTED]` plus a zero-AI, zero-network local handoff brief derived from local state only.
+- `agent_relay_providers_and_queue` — read installed CLIs, signed-in accounts, live quotas, and explicitly user-checked enabled models (`models` are always `selected:true`; unconfigured-whitelist models appear in `legacyModels` with `selected:false` plus guidance). Updates role queues, tiers, and pinned accounts atomically under `expectedStrategyRevision` optimistic locking.
+- `agent_relay_pricing` — query input/output/cacheRead prices and cache multipliers for all discovered models (including unenabled ones); batch-write atomically via `update`.
+- `agent_relay_extensions` — `list` / `update` / `import` (local SKILL.md path) / `upsert` Skills, subagent MCP entries, and templates; role and mount-mode assignment. Strict metadata whitelist (URLs reduced to origin, argv to argument count, tokens never echoed); disable-only, no hard deletion.
+- `agent_relay_plugins` — `list` / `setEnabled` / `test` / `refresh` on installed plugins (`id`, `allowedDomains`, `status`, `lastError`). Never installs or uninstalls plugins via MCP and never reads or exports credentials.
+- Universal MCP bans: no CLI installation, no account deletion, no plaintext secret reading.
 
-## Supported model providers
+## Supported downstream model providers (21 presets + extensible)
 
-- Native engines: OpenAI Codex CLI (`codex app-server`), DeepSeek Harness (`dsh` / ACP), Anthropic Claude Code (`stream-json`), Google Antigravity CLI (`agy`, headless).
-- Official CLI presets: OpenCode, Qoder, Qoder Global, MiniMax Code, Kimi Code, JetBrains Junie, AWS Kiro CLI, Huawei Cloud CodeArts (headless), CodeBuddy CLI, Qwen Code, Gemini CLI, Cursor CLI, Doubao CLI (ACP).
-- Extensible: custom ACP or headless CLI descriptors, plus OpenAI-compatible API channels (Base URL + key, `Fetch Models` via `GET /models`).
-- In-app capabilities: CLI install/update with live progress, OAuth/QR sign-in, Standard vs Global region selection for CodeBuddy and MiniMax, isolated multi-account pools, model whitelist filtering, real Codex 5h/7d quota tracking, and API channel management.
+- 3 built-in engines: OpenAI Codex CLI (`codex app-server`, `app-server`), Anthropic Claude Code (`claude -p --output-format stream-json`, `stream-json`), DeepSeek Harness (`dsh --profile acp`, ACP).
+- 18 official extensible presets:
+  - ACP (16 extensible ACP presets; 17 ACP total including DSH): OpenCode, Qoder (`qoder-cn`), Qoder Global (`qoder`), MiniMax Code (`mcode`), Kimi Code (`kimi`), JetBrains Junie (`junie --acp=true`, `list-models` fallback), AWS Kiro CLI, CodeBuddy CLI, Qwen Code, Gemini CLI, Cursor CLI, Doubao CLI (`doubao acp serve`), Google Antigravity CLI (`agy acp`), GitHub Copilot CLI (`copilot --acp`), Grok CLI (`grok agent stdio`), Xiaomi MiMo CLI (`mimo acp`).
+  - Headless (2 presets): Huawei Cloud CodeArts (`codearts run --format default {prompt}`), Amp CLI (`amp -x {prompt}`).
+- Protocol totals across all 21 presets: 1 `app-server`, 1 `stream-json`, 17 ACP, 2 `headless`.
+- Extensible beyond presets: custom ACP / headless CLI descriptors (`customCliEngines`, validated) plus OpenAI-compatible API channels (Base URL + key, `Fetch Models` via `GET /models`), carried by `dsh` or process-scoped loopback gateway mounts.
+- Antigravity CLI runs via universal ACP (`agy acp`); retired legacy Antigravity plugin scripts and standalone driver are not used in v2.
 
-## Invariants
+## Model Providers layout and shared quota widget
 
-- Lead context protection: subagent context stays inside the subagent process; only a concise final summary returns (full output persisted on disk).
-- Real telemetry: cache hit rates and Codex quota windows come from genuine upstream counters; unavailable balances are labeled, never fabricated.
-- Explicit session lifecycle: omit `sessionId` for a new task; pass the previous footer `sessionId` only to continue the exact same task.
-- Zero mutation: A.stand does not modify external CLI configs. Official CLIs perform their own sign-in; A.stand uses isolated profiles and ephemeral arguments.
-- Secrets: API keys and client tokens live in private `secrets.json` (`0600`); diagnostic bundles exclude secrets; the UI provides privacy masking.
-- Both roles default to workspace-write. Worktree parallelism and elevated permissions require explicit opt-in.
-- Master hard switch: default OFF; when OFF, the MCP server rejects new delegation.
-- Network resilience: `utf8EnvChecked` strips dead loopback proxies while preserving live proxies; `proxyFingerprint` recycles idle children after network changes.
+- Providers page groups visible installed CLIs into 3 membership groups: In queue (`队列在用`), Signed in (`已登录` — further split into cards with live quota readings and cards without a quota API separated by a divider), and Not signed in (`未登录` compact cards for installed but logged-out CLIs). OpenAI-compatible API channels render in a separate stack below.
+- DSH channel models queued in role queues are counted on the DSH card (`含 N 个队列挂载模型` / queued model count) rather than counted as extra CLIs.
+- Shared circular quota widget: provider cards, role rows, bottom-left sidebar quota strip, and Windows tray popover (`/?view=tray-popover`) share `/api/quotas` cache and `renderQuotaWidget`/`renderQuotaMarkCell`. Four display modes: `dual_ring`, `single_ring` (only with a real remaining/limit denominator), `value_only` (currency/credits balance), `none` (unsupported/unknown/unsubscribed — never fabricated). Queue items dedupe by charge account + region; sidebar paginates by 4, tray caps at top 4; privacy masking and theme behavior are shared.
+- Single-CLI model refresh: `POST /api/cli-engines/{engineId}/models/refresh` refreshes only that CLI's active enabled account and returns truthful `status` (`updated`/`unchanged`/`builtin`/`empty`/`timeout`/`busy`/`login_required`/`unavailable`/`unsupported`/`superseded`) plus a fresh light `state` snapshot. Manual calls join in-flight account-scoped probes and prioritize queued background probes in place (FIFO among manual requests); empty/failed discovery preserves the previous model list.
+- Quota refresh policy is light-touch: disk cache on first launch, single-account refresh on install/login/429/zero/error, 20-minute safety floor; `ASTAND_DISABLE_AUTO_QUOTA=1` disables background scheduler auto-refresh.
+
+## Local Plugins and credential-driven management
+
+- Minimalist local-only list (`已启用 X / 共 Y 个 · 仅本地加载`): row shows icon, name/version, `本地目录` badge, status pill, and switch. Imports are local folder or `.zip` only; bound local folders support one-click directory sync (`POST /api/plugins/sync`, permission increases require re-approval).
+- Management drawer (`plugin-drawer`): status/source/allowed-domain/linked-account box plus OAuth browser authorization (host stores tokens in local encrypted vault and injects headers by domain whitelist so plugin workers never see raw tokens) or manual credential slots (`.info` import, remove, domain-scoped or `localSign` signing grants).
+- Reviewed-byte grants: preview issues short-lived `previewToken` bound to package `digest` + permission fingerprint; install and sync re-hash the package and reject if bytes or permissions changed after review. Special grants (`localSign`, cross-CLI access) require explicit `confirmedSpecial: true`.
+
+## Roles, process budget, resume and receipt invariants
+
+- Roles: `oracle` (白泽) and `hephaestus` (祝融) both default to `workspace-write` with per-directory write mutex. `read-only` sandbox is explicit; `danger-full-access` requires hephaestus + `allowHephaestusFullAccess` opt-in. Tool/log role names remain `oracle` and `hephaestus`.
+- Adaptive process budget: default global concurrency `min(cpus, floor(totalMemGB / 3))` clamped to `[1, 12]` (hard limit `1–16`). Per-entry concurrency limits (`cliConcurrencyLimits` keyed by queue entry, not legacy channel/CLI keys). Dual-lane `processBudget` pool isolates `business` jobs from `probe` probes (probes only reclaim probe slots).
+- OS memory watermark guard: zero-subprocess sample every 15s (`green`/`yellow`/`red`); yellow/red defers background probes, red blocks heavy new spawns. `memoryProtectionEnabled` defaults to `false` (OFF). Local resource/budget faults (`SYSTEM_MEMORY_PRESSURE`, `PROCESS_BUDGET_BUSY`) are exempt from model failure-streak cooldowns.
+- Failover separation: same-model multi-account rotation on confirmed hard limits; fresh non-pinned side-effect-free turns may progress down the role queue (`autoFallbackOnLimit`) on model unavailability or pre-execution failure. Explicit tier API fallbacks (`apiFallbacks` T1–T3) are separate (`fallbackChain` distinguishes paths): only confirmed quota/limit evidence triggers them; T4 and 401/auth failures never do. Fixed sessions (`sessionId`/`resumeJobId`), side-effecting turns, and Codex native review never replay across models.
+- Resume sandbox tightening: `resumeJobId` requires matching role/cwd/session/conversation checkpoint and takes strictest intersection of checkpoint sandbox, explicit `sandbox`, and current global authorization. Only built-in Codex (`supportsResumeSandboxTightening`) may tighten via `thread/resume`; other engines reject unsupported downgrades before dispatch with `unsafe_resume` (`[RESUME_SANDBOX_UNSUPPORTED]`) and preserve the checkpoint.
+- Versioned receipts: `result_ack` records Lead read receipt with `outputVersion` (same-version repeats return original `duplicate: true`; newer version/completion advances atomically); `user_accept` is distinct and first-wins idempotent. Neither restarts stopped jobs nor consumes unread output.
+- Full queue exhaustion returns `[ALL_ENGINES_EXHAUSTED]` plus a zero-AI, zero-network local handoff brief.
+
+## Security invariants
+
+- Loopback only (`127.0.0.1`); per-upstream MCP bearer tokens and separate UI token; `/api/health` unauthenticated with `dataDirHash` binding.
+- Secrets only in private `secrets.json` (`0600` on POSIX) and encrypted plugin credential vault; origin-change on channel Base URL forces API key re-entry; diagnostic bundles exclude secrets.
+- Zero downstream CLI runtime config mutation during execution; ephemeral launch args, isolated profile homes, per-process env only.
+- Master hard switch default OFF; when OFF, all new `agent_relay_ask` delegations (including `mode: "review"`) are hard-blocked while running jobs continue.
+
+## Verification commands
+
+- `node scripts/check-adapters.mjs` — read-only upstream/downstream audit.
+- `node --test scripts/test-mcp-7-tools.mjs` — 7-tool MCP surface, review fold-in, whitelist and redaction test (port 0, temp data dir, 30s watchdog).
+- `npm run test:v2` — v2 daemon E2E.
+- `npm run check:contracts` — protocol contract check.
 
 ## Host integration layers
 
-- `plugin/rules/AGENTS.md` — always-loaded delegation gate: context protection, Claude Code + OMO boundaries, visual-spec handoff, clean `sessionId` discipline, no substitute subagents, browser restraint.
-- `plugin/skills/agent-relay/SKILL.md` — on-demand orchestration playbook: parallel Oracle slots, zero-token async doorbell `wait-job.mjs`, Git worktree writers, crash recovery.
-- In-app “Skills & Extensions” (技能与扩展) — assign local `SKILL.md` files/folders, prompt templates, and non-secret subagent MCP metadata independently per role (`oracle`, `hephaestus`, or both), compiled once on Turn 1 (`≤ 2000` chars/item, `≤ 6000` chars/role, auto-fallback to on-demand path index) to protect Prompt Cache; ships with 2 optional built-in guardrails.
+- `plugin/rules/AGENTS.md` — always-loaded delegation gate.
+- `plugin/skills/agent-relay/SKILL.md` — on-demand orchestration playbook (parallel Oracle slots, zero-token async doorbell `wait-job.mjs`, Git worktree writers, crash recovery).
+- In-app “Skills & Extensions” (技能与扩展) — per-role assignment of local `SKILL.md` files/folders, prompt templates, and non-secret subagent MCP metadata; Turn-1 compiled delivery (`≤ 2000` chars/item, `≤ 6000` chars/role, automatic on-demand path index fallback); 2 built-in optional guardrails.
 
 ## Docs
 

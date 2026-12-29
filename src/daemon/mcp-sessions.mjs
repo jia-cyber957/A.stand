@@ -223,6 +223,7 @@ export function createMcpSessionHub({
       orchestrator,
       clientRegistry,
       clientId,
+      getMcpSessionId: () => holder.sessionId,
       // Pool A #47: this session's upstream lead strength (strong/normal) is injected
       // into its strategySync guidance; the factory re-resolves it live per sync.
       leadTier: clientRegistry.getPublic?.(clientId)?.leadTier,

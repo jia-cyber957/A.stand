@@ -217,7 +217,10 @@ export async function module8to12({ browser, j, reload, openPage, check, api, pe
     JSON.stringify({ title: quota.wallTitle, refreshAll: quota.refreshAll }));
   check("M11.3", "供应商页无 NaN / undefined / Infinity", !/NaN|undefined|Infinity/.test(quota.text));
 
-  /* ------------------------------------------------ M12 #21 standalone plugins page */
+  await module12({ browser, j, reload, openPage, check, api, cycleTheme, paths, sleep });
+}
+
+export async function module12({ browser, j, reload, openPage, check, api, cycleTheme, paths, sleep }) {
   const fixture = path.join(paths.dataDir, "..", "qa-local-plugin");
   fs.mkdirSync(fixture, { recursive: true });
   fs.writeFileSync(path.join(fixture, "plugin.json"), JSON.stringify({
@@ -235,66 +238,38 @@ export async function module8to12({ browser, j, reload, openPage, check, api, pe
   await browser.clickSelector('[data-action="plugin-import"]');
   await browser.waitFor(`!!document.querySelector('#plugin-path')`, 8000);
   await browser.setInputValue("#plugin-path", fixture);
-  await browser.clickSelector('[data-action="plugin-preview"]');
-  await browser.waitFor(`!!document.querySelector('#plugin-consent')`, 15_000);
-  const consent = await j(`(() => {
-    const m = document.querySelector('.modal');
-    return {
-      text: m.innerText,
-      // #42a replaced the old amber "高风险" tag with a routine-sync risk box (plugins-view
-      // renderImport); the semantic requirement — the review dialog must surface the risk and
-      // the host-proxy credential boundary before install — is asserted against that box.
-      riskBox: m.querySelector('.plugin-risk-box')?.innerText || "",
-      hostProxyNote: /宿主进程在外部代为注入|host injects credentials/i.test(m.innerText),
-      specialCheckboxAbsent: !m.querySelector('#plugin-consent-special'),
-      domains: /允许访问的域名|Allowed domains/.test(m.innerText),
-      creds: /插件凭据|Plugin credentials/.test(m.innerText),
-    };
-  })()`);
-  check("M12.2", "权限复核弹窗展示名称 / 风险说明框（含宿主代注入凭据边界）/ 域名与凭据范围，普通安装无特殊风险勾选框",
-    consent.text.includes("QA Local Quota") && /常规同步说明|Routine sync/.test(consent.riskBox) && consent.hostProxyNote &&
-    consent.specialCheckboxAbsent && consent.domains && consent.creds,
-    JSON.stringify({ riskBox: consent.riskBox.slice(0, 80), hostProxyNote: consent.hostProxyNote, specialCheckboxAbsent: consent.specialCheckboxAbsent, domains: consent.domains, creds: consent.creds }));
-  // Real preview->install gate: clicking install before the consent checkbox must fail in-modal
-  // and must not install anything (server install is never reached without confirmed=true).
-  await browser.clickSelector('[data-action="plugin-install"]');
-  await browser.waitFor(`/我已了解这些权限|understand these permissions/i.test(document.querySelector('.plugin-error')?.innerText || '')`, 15_000);
-  const noConsentError = await j(`document.querySelector('.plugin-error')?.innerText || ""`);
-  check("M12.2b", "未勾选同意点安装被真实拒绝（弹窗报错且未落盘安装）",
-    /我已了解这些权限|understand these permissions/i.test(noConsentError) &&
-    !fs.existsSync(path.join(paths.dataDir, "extensions", "plugins", "qa-local-quota")),
-    noConsentError.slice(0, 120));
-  await browser.clickSelector("#plugin-consent");
-  await browser.waitFor(`document.querySelector('#plugin-consent').checked === true`, 5000);
+  check("M12.2", "本地导入支持选择目录和 ZIP，无复核框",
+    await j(`document.querySelectorAll('.plugin-modal [data-action="plugin-pick"]').length === 2 && !document.querySelector('.plugin-modal input[type=checkbox]')`));
+  check("M12.2b", "仅填写路径不会安装插件", !fs.existsSync(path.join(paths.dataDir, "extensions", "plugins", "qa-local-quota")));
   await browser.clickSelector('[data-action="plugin-install"]');
   await browser.waitFor(`!document.querySelector('.modal') && !!document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]')`, 15_000);
   const pluginDir = path.join(paths.dataDir, "extensions", "plugins", "qa-local-quota");
   const installed = await j(`document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]').getAttribute('aria-checked')`);
-  check("M12.3", "确认权限后安装成功、默认停用且内部托管 plugin.json 已落盘",
+  check("M12.3", "确认导入后安装成功、默认停用且内部托管 plugin.json 已落盘",
     installed === "false" && fs.existsSync(path.join(pluginDir, "plugin.json")), `aria-checked=${installed}`);
 
   await reload();
   await openPage("plugins", `!!document.querySelector('[data-plugin="qa-local-quota"]')`);
-  const persisted = await j(`document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]')?.closest('.plugin-card-a')?.innerText || ""`);
+  const persisted = await j(`document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]')?.closest('.plugin-row')?.innerText || ""`);
   check("M12.4", "reload 后插件仍在列表且内部托管 plugin.json 仍在磁盘",
     persisted.includes("QA Local Quota") && fs.existsSync(path.join(pluginDir, "plugin.json")), persisted.slice(0, 80));
 
   const secret = "qa-vault-secret-9981";
-  // #42a fold panel: credential/refresh/remove actions live inside the expanded card body.
-  await browser.clickSelector('[data-action="plugin-expand"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`!!document.querySelector('[data-action="plugin-creds"][data-plugin="qa-local-quota"]')`, 15_000);
-  await browser.clickSelector('[data-action="plugin-creds"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`!!document.querySelector('#plugin-secret-token')`, 8000);
+  const manage = async () => {
+    await browser.clickSelector('.plugin-manage[data-plugin="qa-local-quota"]');
+    await browser.waitFor(`!!document.querySelector('.plugin-drawer #plugin-secret-token')`, 8000);
+  };
+  await manage();
   await browser.setInputValue("#plugin-secret-token", secret);
   await browser.clickSelector('[data-action="plugin-save-secret"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`/已保存到加密凭据库|Stored in the encrypted vault/.test(document.querySelector('.modal')?.innerText || '')`, 15_000);
+  await browser.waitFor(`!!document.querySelector('.plugin-drawer [data-action="plugin-delete-secret"]') && document.querySelector('#plugin-secret-token').value === ''`, 15_000);
   const vaultFile = path.join(paths.dataDir, "extensions", "plugins-secrets.json");
   const vaultRaw = fs.existsSync(vaultFile) ? fs.readFileSync(vaultFile, "utf8") : "";
   check("M12.5", "凭据写入加密凭据库且明文不落盘",
     vaultRaw.length > 0 && !vaultRaw.includes(secret) && fs.existsSync(path.join(paths.dataDir, "extensions", "plugins-secrets.key")),
     `vaultBytes=${vaultRaw.length}`);
-  await browser.clickSelector('.modal [data-action="close-modal"]');
-  await browser.waitFor(`!document.querySelector('.modal')`, 8000);
+  await browser.clickSelector('.plugin-drawer [data-action="close-modal"]');
+  await browser.waitFor(`!document.querySelector('.plugin-drawer')`, 8000);
   const bodyText = await j(`document.body.innerText`);
   const bodyHtml = await j(`document.body.innerHTML`);
   check("M12.6", "页面正文与 HTML 均不泄露保存的凭据",
@@ -302,56 +277,32 @@ export async function module8to12({ browser, j, reload, openPage, check, api, pe
 
   await browser.clickSelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]');
   await browser.waitFor(`document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]')?.getAttribute('aria-checked') === "true"`, 10_000);
-  await browser.clickSelector('[data-action="plugin-refresh"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`!!document.querySelector('.plugin-snapshot .progress[aria-valuenow="80"]')`, 25_000);
-  const snapshot = await j(`(() => {
-    const s = document.querySelector('.plugin-snapshot');
-    return { text: s.innerText, width: s.querySelector('.progress > span')?.style.width || "" };
-  })()`);
-  // Shipped quota bars now render the used/limit fraction ("1 / 5") instead of a percent
-  // literal; the bar width ("80%") remains the exact-value guard either way.
-  check("M12.7", "隔离 worker 刷新出 5h Window 80% 额度",
-    snapshot.text.includes("5h Window") && /(80%|1 \/ 5)/.test(snapshot.text) && snapshot.width === "80%", JSON.stringify(snapshot));
-  const source = await j(`[...document.querySelectorAll('.plugin-snapshot .tag.amber')].map((e) => e.innerText).join(" ")`);
-  // Shipped label is t("quotaPluginSource") === "插件"; no "插件估算" string exists in this build.
-  check("M12.8", "插件额度标注来源为『插件』（quotaPluginSource）", source.includes("插件"), source);
-
-  const style = () => j(`(() => {
-    const card = document.querySelector('.plugin-card-a');
-    const bar = document.querySelector('.plugin-snapshot .progress');
-    return {
-      theme: document.documentElement.dataset.theme,
-      card: getComputedStyle(card).backgroundColor,
-      track: getComputedStyle(bar).backgroundColor,
-      width: bar.querySelector('span')?.style.width || "",
-    };
-  })()`);
+  await manage();
+  await browser.waitFor(`!!document.querySelector('[data-action="plugin-test"]:enabled')`, 8000);
+  await browser.clickSelector('[data-action="plugin-test"]');
+  const readPlugin = async () => (await api("/api/plugins")).plugins.find(p => p.id === "qa-local-quota");
+  let snapshot;
+  for (let i = 0; i < 80; i++) {
+    const plugin = await readPlugin();
+    if (!plugin.running && plugin.status === "ok") { snapshot = plugin.snapshots[0]; break; }
+    await sleep(250);
+  }
+  check("M12.7", "隔离 worker 测试读取返回 5h Window 80% 额度",
+    snapshot?.windows[0]?.label === "5h Window" && snapshot.windows[0].remainingPercent === 80);
+  check("M12.8", "额度保留插件来源且插件页不重复绘制进度条",
+    snapshot?.source === "plugin" && snapshot.advisoryOnly && !await j(`!!document.querySelector('.plugin-row .progress, .plugin-drawer .progress')`));
+  await browser.clickSelector('.plugin-drawer [data-action="close-modal"]');
+  await browser.waitFor(`!document.querySelector('.plugin-drawer')`, 8000);
+  const style = () => j(`[document.documentElement.dataset.theme, getComputedStyle(document.querySelector('.plugin-list')).backgroundColor]`);
   const s1 = await style();
   await cycleTheme();
   const s2 = await style();
-  const solid = (c) => Boolean(c) && !/rgba\(0, 0, 0, 0\)|transparent/.test(c);
-  check("M12.9", "插件卡片与进度条在明暗两套主题下均正常渲染且无控制台报错",
-    s1.theme !== s2.theme && solid(s1.card) && solid(s2.card) && solid(s1.track) && solid(s2.track) &&
-    s2.width === "80%" && browser.consoleErrors.length === 0, JSON.stringify([s1, s2]));
-
+  check("M12.9", "单行列表切换主题，无控制台报错", s1[0] !== s2[0] && s1[1] !== s2[1] && browser.consoleErrors.length === 0);
   await reload();
   await openPage("plugins", `!!document.querySelector('[data-plugin="qa-local-quota"]')`);
-  // #42a fold panel: the cached snapshot renders only inside the expanded card body.
-  await browser.clickSelector('[data-action="plugin-expand"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`!!document.querySelector('.plugin-snapshot')`, 15_000);
-  const cached = await j(`(() => {
-    const toggle = document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]');
-    const s = document.querySelector('.plugin-snapshot');
-    return { checked: toggle?.getAttribute('aria-checked'), text: s?.innerText || "", width: s?.querySelector('.progress > span')?.style.width || "" };
-  })()`);
-  check("M12.10", "reload 后插件仍启用且缓存额度 80% 仍在",
-    cached.checked === "true" && cached.text.includes("5h Window") && /(80%|1 \/ 5)/.test(cached.text) && cached.width === "80%",
-    JSON.stringify(cached));
-
-  // Real sync + double-confirmation recheck (#39/#42a): an ordinary code-only source change syncs
-  // automatically through the shipped sync button (real POST /api/plugins/sync) keeping the switch,
-  // while a change adding a domain/permission stays pending_review, refuses install with only the
-  // first checkbox, and applies only after BOTH confirmations (real preview/install requests).
+  const cached = await readPlugin();
+  check("M12.10", "reload 后插件仍启用且缓存额度 80% 仍在", cached.enabled && cached.snapshots[0]?.windows[0]?.remainingPercent === 80);
+  await manage();
   const installedCode = () => fs.readFileSync(path.join(pluginDir, "index.mjs"), "utf8");
   const installedVersion = () => JSON.parse(fs.readFileSync(path.join(pluginDir, "plugin.json"), "utf8")).version;
   const waitInstalled = async (pred, tries = 60) => {
@@ -361,10 +312,6 @@ export async function module8to12({ browser, j, reload, openPage, check, api, pe
   // Keep the working quota body identical in behaviour; only the reviewed bytes change.
   const ordinaryBody = `export async function quota(host) { const t = await host.credentials.get("token"); if (!t || typeof process !== "undefined") throw new Error("isolation failed"); return { plan: "QA Plan", windows: [{ label: "5h Window", used: 1, limit: 5 }] }; }\n// ordinary-sync-reviewed\n`;
   fs.writeFileSync(path.join(fixture, "index.mjs"), ordinaryBody, "utf8");
-  // Card may already be expanded by the M12.10 recheck above; expand only when collapsed.
-  if (!await j(`!!document.querySelector('[data-action="plugin-sync"][data-plugin="qa-local-quota"]')`)) {
-    await browser.clickSelector('[data-action="plugin-expand"][data-plugin="qa-local-quota"]');
-  }
   await browser.waitFor(`!!document.querySelector('[data-action="plugin-sync"][data-plugin="qa-local-quota"]')`, 15_000);
   await browser.clickSelector('[data-action="plugin-sync"][data-plugin="qa-local-quota"]');
   const ordinarySynced = await waitInstalled(() => installedCode() === ordinaryBody);
@@ -383,39 +330,17 @@ export async function module8to12({ browser, j, reload, openPage, check, api, pe
   }, null, 2), "utf8");
   fs.writeFileSync(path.join(fixture, "index.mjs"), `${ordinaryBody}// special-sync-reviewed\n`, "utf8");
   await browser.clickSelector('[data-action="plugin-sync"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`!!document.querySelector('.plugin-card-a.needs-review')`, 25_000);
-  const pendingCard = await j(`document.querySelector('.plugin-card-a.needs-review')?.innerText || ""`);
-  check("M12.10c", "新增域名/权限的源变更只进待复核（旧版仍在盘、开关保留）",
-    installedVersion() === "1.0.0" && /v1\.0\.0/.test(pendingCard) &&
-    await j(`document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]')?.getAttribute('aria-checked')`) === "true",
-    pendingCard.replace(/\s+/g, " ").slice(0, 160));
-  await browser.clickSelector('[data-action="plugin-review"][data-plugin="qa-local-quota"]');
-  await browser.waitFor(`!!document.querySelector('#plugin-consent-special')`, 25_000);
-  await browser.clickSelector("#plugin-consent");
-  await browser.waitFor(`document.querySelector('#plugin-consent').checked === true`, 5000);
-  await browser.clickSelector('[data-action="plugin-install"]');
-  await browser.waitFor(`/特殊风险|special risk/i.test(document.querySelector('.plugin-error')?.innerText || '')`, 15_000);
-  const specialError = await j(`document.querySelector('.plugin-error')?.innerText || ""`);
-  check("M12.10d", "仅勾第一项被双勾门禁拒绝（仍停在复核框、旧版未动）",
-    /特殊风险|special risk/i.test(specialError) && installedVersion() === "1.0.0" &&
-    !!await j(`!!document.querySelector('#plugin-consent-special')`),
-    specialError.slice(0, 160));
-  await browser.clickSelector("#plugin-consent-special");
-  await browser.waitFor(`document.querySelector('#plugin-consent-special').checked === true`, 5000);
-  await browser.clickSelector('[data-action="plugin-install"]');
-  await browser.waitFor(`!document.querySelector('.modal') && /v1\\.1\\.0/.test(document.querySelector('.plugin-card-a')?.innerText || '')`, 25_000);
-  const afterDual = await j(`(() => {
-    const card = document.querySelector('.plugin-card-a');
-    return {
-      text: card?.innerText || "",
-      pending: !!document.querySelector('.plugin-card-a.needs-review'),
-      checked: document.querySelector('[data-action="plugin-toggle"][data-plugin="qa-local-quota"]')?.getAttribute('aria-checked'),
-    };
-  })()`);
-  check("M12.10e", "双确认后新版落盘、待复核清零且启用开关保留",
-    /v1\.1\.0/.test(afterDual.text) && !afterDual.pending && afterDual.checked === "true" && installedVersion() === "1.1.0",
-    JSON.stringify(afterDual).slice(0, 200));
-
+  await browser.waitFor(`!!document.querySelector('[data-action="plugin-approve"]:enabled')`, 15_000);
+  const grant = await txt(j, ".plugin-modal");
+  check("M12.10c", "新增域名和凭据槽明示，原版本继续运行",
+    grant.includes("qa-special.example.com") && grant.includes("credential:bill") && installedVersion() === "1.0.0");
+  check("M12.10d", "仅在明确授权后更新，不需要重复勾选",
+    !await j(`!!document.querySelector('.plugin-modal input[type=checkbox]')`) && installedCode() === ordinaryBody);
+  await browser.clickSelector('[data-action="plugin-approve"]');
+  await browser.waitFor(`!document.querySelector('.modal') && document.querySelector('.plugin-row')?.innerText.includes('v1.1.0')`, 15_000);
+  const updated = await readPlugin();
+  check("M12.10e", "新增权限同意后落盘并保留开关", updated.enabled && !updated.pendingUpdate && installedVersion() === "1.1.0");
+  await manage();
   await browser.clickSelector('[data-action="plugin-remove"][data-plugin="qa-local-quota"]');
   await browser.waitFor(`!!document.querySelector('[data-action="plugin-confirm-remove"]')`, 8000);
   await browser.clickSelector('[data-action="plugin-confirm-remove"]');

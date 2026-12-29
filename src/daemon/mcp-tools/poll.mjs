@@ -5,13 +5,13 @@ import {
   normalizeWakeupMode,
   pollWakeGuidance,
   resolveWakeMode,
-} from "../../core/orchestrator/wake-mode.mjs";
+} from "../../core/upstream/index.mjs";
 import { MAX_BLOCKING_WAIT_MS } from "../../core/orchestrator/admission.mjs";
 
 const TERMINAL_POLL_STATUSES = new Set(["completed", "failed", "interrupted"]);
 
 export function registerPollTool(server, deps) {
-  const { orchestrator, recordCall } = deps;
+  const { orchestrator, recordCall, clientId } = deps;
   const wakeInfo = () => deps.getWakeInfo?.() || resolveWakeMode({});
   const strategyWakeupMode = () => deps.getWakeupMode?.() || "batch";
 
@@ -63,7 +63,7 @@ export function registerPollTool(server, deps) {
         for (;;) {
           let anyTerminal = false;
           for (const id of ids) {
-            const one = await orchestrator.poll(id, { waitSec: 0, detail: "summary", onHeartbeat: hb });
+            const one = await orchestrator.poll(id, { waitSec: 0, detail: "summary", onHeartbeat: hb, clientId });
             if (TERMINAL_POLL_STATUSES.has(one.status)) { anyTerminal = true; break; }
           }
           if (anyTerminal || Date.now() >= deadline) break;
@@ -73,13 +73,13 @@ export function registerPollTool(server, deps) {
           }
           await new Promise((resolve) => setTimeout(resolve, 300));
         }
-        res = await orchestrator.pollMany(ids, { waitSec: 0, detail, onHeartbeat: hb });
+        res = await orchestrator.pollMany(ids, { waitSec: 0, detail, onHeartbeat: hb, clientId });
       } else {
         res =
           ids && ids.length > 0
-            ? await orchestrator.pollMany(ids, { waitSec, detail, onHeartbeat: hb })
+            ? await orchestrator.pollMany(ids, { waitSec, detail, onHeartbeat: hb, clientId })
             : jobId
-            ? await orchestrator.poll(jobId, { waitSec, detail, onHeartbeat: hb })
+            ? await orchestrator.poll(jobId, { waitSec, detail, onHeartbeat: hb, clientId })
             : { status: "not_found", text: "Provide jobId or jobIds." };
       }
       const text = `${res.text}\n${pollWakeGuidance(wake, effectiveWakeupMode)}`;

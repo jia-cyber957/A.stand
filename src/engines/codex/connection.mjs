@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { spawnCli } from "../../core/downstream/execution.mjs";
+import { getCliManifest } from "../../core/cli-catalog/manifest.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -197,7 +198,7 @@ export function buildCodexStartupArgs(keepOffice, options = {}) {
   if (relayPluginId) disabled.push(relayPluginId);
   const writableRoots = codexWritableRoots(options.dataDir);
   return [
-    "app-server",
+    ...getCliManifest("codex").args,
     "--stdio",
     "-c",
     "notify=[]",
@@ -254,12 +255,7 @@ export function handleCodexServerRequest(engine, ctx, msg) {
  */
 export async function connectCodexAppServer(engine, ctx, { bin, args, env, scope, fp, generation }) {
   const ticket = engine.budgetTicket;
-  const proc = engine.proc = spawn(bin.command, [...(bin.prefixArgs || []), ...args], {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    shell: bin.useShell,
-    env,
-  });
+  const proc = engine.proc = spawnCli(bin, args, { env });
   engine.proxyFingerprint = fp;
 
   const onExit = (code, signal) => {

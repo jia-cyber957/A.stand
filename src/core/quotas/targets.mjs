@@ -14,7 +14,7 @@ import { readKiroCredentials } from "./providers/kiro.mjs";
 import { miniMaxAuthPath, miniMaxConfigPath, readMiniMaxQuotaIdentity, resolveMiniMaxCredential } from "./providers/minimax.mjs";
 import { readDoubaoQuotaIdentity, resolveDoubaoAccount, resolveDoubaoLoginRoot } from "./providers/doubao.mjs";
 import { quotaAccountLabel, quotaScope } from "./schema.mjs";
-import { officialQuotaEngine } from "./unified.mjs";
+import { CLI_QUOTAS, officialQuotaEngine } from "../cli-catalog/quotas.mjs";
 import { readCopilotLocalAccount } from "../cli-profiles/probes/copilot.mjs";
 import { copilotCredentialProof, credentialFingerprint, hashCredential, readJson, readText } from "./credential-files.mjs";
 
@@ -75,8 +75,8 @@ export async function officialQuotaTargets(store, env = process.env, home = os.h
     (provider === "kimi-mimo" ? info.regions : [provider === "kiro" ? kiroRegion : "default"]).map((region) => ({
       provider, source: info.source, profileId: "default", region,
     }))).filter((target) => defaultAccountUsable(store, officialQuotaEngine(target)));
-  for (const [engineId, provider] of Object.entries({ codex: "codex", minimax: "minimax", kiro: "kiro",
-    qoder: "qoder", "qoder-cn": "qoder-cn", codebuddy: "codebuddy", doubao: "doubao", "deepseek-harness": "deepseek" })) {
+  for (const [engineId, { providerId: provider, profiles }] of Object.entries(CLI_QUOTAS)) {
+    if (!profiles) continue;
     for (const profile of store?.settings?.cliAccountProfiles?.[engineId] || []) {
       if (profile.id === "default" || profile.enabled === false || profile.defaultAccountUnbound === true) continue;
       targets.push({ provider, source: officialProviders[provider].source, profileId: profile.id,

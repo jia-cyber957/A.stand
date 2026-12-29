@@ -5,7 +5,7 @@ import {
   configureUpstreamHost,
   detectUpstreamHosts,
   removeUpstreamHost,
-} from "../../core/upstream-hosts/manager.mjs";
+} from "../../core/upstream/index.mjs";
 
 /**
  * Local AI host adapter routes.

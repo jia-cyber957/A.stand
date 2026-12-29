@@ -13,7 +13,7 @@ import { createDaemonHttpServer } from "../src/daemon/http-server.mjs";
 /**
  * 白泽前端审查 P2/P3 回归（job_e7b078a9 剩余项）.
  *
- *  1. P2-1 已登录卡片「未在队列」灰点必须用真实存在的令牌（深浅双主题皆可见）。
+ *  1. P2-1 已登录分组文字与分隔线必须用真实存在的令牌（深浅双主题皆可见）。
  *  2. P2-2 观测页链路中盒必须显示真实运行中的本地回环地址，且永不出现局域网 IP。
  *  3. P3   详情弹窗不得再出现「主账号 #1」文案，账号短码 tag 不带 `#` 前缀；
  *          观测页账号标签复用主/备N 顺位口径（不得回落裸「备」）。
@@ -47,18 +47,18 @@ function ruleBody(css, selector) {
   return css.slice(open + 1, close);
 }
 
-test("P2-1 灰点令牌在深浅双主题都有定义，且仓库不再引用未定义令牌", { timeout: TIMEOUT }, () => {
+test("P2-1 供应商分隔线和标签令牌在深浅双主题都有定义，且仓库不再引用未定义令牌", { timeout: TIMEOUT }, () => {
   const tokens = readStyle("00-tokens.css");
   const light = blockVars(tokens, ":root");
   const dark = blockVars(tokens, 'html[data-theme="dark"]');
 
-  const widget = readStyle("33-quota-widget.css");
+  const widget = readStyle("28-providers-zones.css");
   const used = [
-    ...ruleBody(widget, ".pv-dot {").matchAll(/var\((--[\w-]+)/g),
-    ...ruleBody(widget, ".pv-dot.on {").matchAll(/var\((--[\w-]+)/g),
+    ...ruleBody(widget, ".pv-quota-line {").matchAll(/var\((--[\w-]+)/g),
+    ...ruleBody(widget, ".pv-quota-divider {").matchAll(/var\((--[\w-]+)/g),
   ].map((match) => match[1]);
 
-  assert.ok(used.length >= 2, "the .pv-dot rules must still paint a background");
+  assert.ok(used.length >= 2, "divider and label must both use the theme palette");
   for (const name of used) {
     assert.ok(light.has(name), `${name} must be defined in the light theme`);
     assert.ok(dark.has(name), `${name} must be defined in the dark theme`);

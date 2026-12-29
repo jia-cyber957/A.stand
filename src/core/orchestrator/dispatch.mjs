@@ -6,8 +6,7 @@ import { describeCooldown, preflightCodexQuotaCooldowns } from "../model-cooldow
 
 import { normalizeWorkspaceKey } from "../paths.mjs";
 import { withDoubaoVaultLock } from "../cli-profiles/doubao-vault.mjs";
-import { createJobWorktree, detectGitRepo, isWorktreeUsable, rebuildJobWorktree } from "../worktree.mjs";
-import { initialLongRunGoal } from "../gatekeeper.mjs";
+import { createJobWorktree, isWorktreeUsable, rebuildJobWorktree } from "../worktree.mjs";
 import { sanitizeConversationId } from "./admission.mjs";
 import { resumeTurnPlan, sessionBindingFailure } from "./session-binding.mjs";
 import { deriveSessionTitle, mergeTurn1Rules } from "./prompt.mjs";
@@ -15,6 +14,7 @@ import { modelAccountCooldowns, modelCooldown, modelHasRunnableAccount } from ".
 import { buildQueueQuotaView } from "./strategy-sync.mjs";
 import { isModelChannelEnabled, isModelEnabledForDispatch, MODEL_ENABLE_GUIDANCE } from "../store/models.mjs";
 import { isEngineUpgrading, engineLockKind } from "../cli-install/upgrade-lock.mjs";
+import { executionCapabilities } from "../downstream/execution.mjs";
 
 // Strictness order: read-only (strictest) > workspace-write > danger-full-access (widest).
 const SANDBOX_RANK = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2 };
@@ -96,9 +96,26 @@ export function createDispatchMethods(ops) {
         const candidates = checkpoint
           ? [checkpointSandbox, explicitSandbox].filter(Boolean)
           : [explicitSandbox || "workspace-write"];
-        const effectiveSandbox = candidates
+        let effectiveSandbox = candidates
           .reduce((min, s) => SANDBOX_RANK[s] < SANDBOX_RANK[min] ? s : min, maxSandbox);
-        const isWriter = effectiveSandbox!=="read-only";
+        const checkResumeSandbox = (engine) => {
+          if (!checkpoint) return;
+          // The global grant may be revoked while awaiting a strategy check or a vault lock.
+          // Revoke full access without ever widening the initial decision. Both modes are writers.
+          if (effectiveSandbox === "danger-full-access" && !this.store.settings.allowHephaestusFullAccess) {
+            effectiveSandbox = "workspace-write";
+          }
+          if (SANDBOX_RANK[effectiveSandbox] >= SANDBOX_RANK[checkpointSandbox] || executionCapabilities(engine).supportsResumeSandboxTightening) return;
+          return {
+            blocked: true, status: "unsafe_resume",
+            text: `[RESUME_SANDBOX_UNSUPPORTED] ${engine} cannot tighten the sandbox from ${checkpointSandbox} to ${effectiveSandbox} on resume. ` +
+              "No job was started. The checkpoint is preserved. Start a fresh session with the requested sandbox.",
+          };
+        };
+        // Refuse before even attempting to rebuild a missing checkout.
+        const sandboxBlock = checkResumeSandbox(checkpoint?.engine);
+        if (sandboxBlock) return sandboxBlock;
+        const isWriter = effectiveSandbox !== "read-only";
         const cleanSlot = (checkpoint?.slot || slot || "default").trim() || "default";
         const cleanRequestedSid =
           checkpoint?.sessionId || (!forceNew && typeof requestedSessionId === "string" ? requestedSessionId.trim() : "");
@@ -158,14 +175,7 @@ export function createDispatchMethods(ops) {
           };
         }
 
-        const gitRepo = resumeWorktree
-          ? { isGit: true, repoRoot: resumeWorktree.repoRoot, relSubdir: resumeWorktree.relSubdir || "" }
-          : isWriter && this.store.settings.allowWorktreeParallelWrite === true
-          ? detectGitRepo(workDir)
-          : null;
-        const wsKey = normalizeWorkspaceKey(workDir);
-        const repoKey = gitRepo?.isGit ? normalizeWorkspaceKey(gitRepo.repoRoot) : wsKey;
-        const busyWriter = () => this.activeWriters.get(wsKey) || this.activeWriters.get(repoKey);
+        const { gitRepo, writerKeys, busyWriter } = ops(this).jobWorkspace(workDir, { isWriter, resumeWorktree });
 
         const checkWorkspace = () => {
           if (cleanRequestedSid && ops(this).runningJobs().some((j) => j.sessionId === cleanRequestedSid || j.requestedSessionId === cleanRequestedSid)) {
@@ -208,6 +218,9 @@ export function createDispatchMethods(ops) {
           }
           return {status:"invalid_model_choice",blocked:true,text:"No selected model is available."};
         }
+        // A checkpoint is pinned to one target. Also verify the actual queue resolution.
+        const targetBlock = checkResumeSandbox(queue[0].engine);
+        if (targetBlock) return targetBlock;
         const conversationId = checkpoint?.conversationId || sanitizeConversationId(requestedConversationId);
 
         this.modelCooldowns.sweep();
@@ -219,64 +232,99 @@ export function createDispatchMethods(ops) {
         const launchBlock = checkWorkspace();
         if (launchBlock) return launchBlock;
 
-        // #28 / D11: lock the target model BEFORE any account-level work. `queue[0]` is either an
-        // explicit/resumed pin (queue length 1) or the role's primary. Never walk to the next
-        // different model to cover a cooldown. D12 alone permits the owner's specific tier API.
-        const primary = queue[0];
-        const pinned = cleanRequestedSid || checkpoint || requestedSessionId || resumeJobId;
-        const consent = pinned ? null : tierTarget(this.store, primary);
-        const routed = consent && offeredFallback(this.store, primary);
-        const model = routed || primary;
-        // #45: refuse a continuation whose bound checkout no longer matches the recorded cwd,
-        // engine or model BEFORE any job, worktree or model turn exists. Adapters open a new
-        // thread/session when `requireResume` is false, so this cannot be a post-hoc id check.
-        const boundPlan = resumeTurnPlan({
-          boundCheckout: Boolean(resumeWorktree) && Boolean(cleanRequestedSid),
-          cleanRequestedSid,
-          checkpoint,
-          existing: requestedExisting,
-          effectiveCwd: resumeWorktree?.effectiveCwd || workDir,
-          engineId: model.engine || "",
-          modelId: model.id || "",
-        });
-        if (boundPlan.issue) {
-          return {
-            blocked: true,
-            status: "unsafe_resume",
-            text: sessionBindingFailure(boundPlan.issue).message,
-          };
-        }
-        // A disabled API channel is reported as MODEL_UNAVAILABLE (the existing unavailable-model
-        // path). The queue deliberately keeps its primary: never silently walk to another model.
-        if (!isModelChannelEnabled(this.store, model)) {
-          return {
-            blocked: true,
-            ...await describeDispatchFailure(this, {
-              role,
-              model,
-              reason: `API channel "${model.channelName || model.providerId || model.id}" is disabled. ` +
-                `Re-enable it in 模型供应商 → API 渠道 to dispatch this model.`,
-              unavailable: true,
-            }),
-          };
-        }
+        // #77: When autoFallbackOnLimit is ON and this is a fresh non-pinned queue ask (no explicit
+        // modelId), walk down the role queue in order to pick the first healthy, runnable, non-blocked
+        // candidate instead of failing immediately on queue[0]. Explicit modelId / pinned sessions /
+        // autoFallbackOnLimit=false preserve strict single-target behavior.
+        const pinned = Boolean(cleanRequestedSid || checkpoint || requestedSessionId || resumeJobId);
+        const allowQueueFailover = !pinned && this.store.settings.autoFallbackOnLimit !== false;
+        const canWalkAdmission = allowQueueFailover && !requestedModelId && queue.length > 1;
         const accountUnavailable = () => ({ blocked: true, status: "no_enabled_accounts",
           text: "[NO_ENABLED_ACCOUNTS] No account is available. Sign in and retry." });
-        if (!modelHasRunnableAccount(this.store, model)) return accountUnavailable();
-        const targetCooldown = modelCooldown(this.store, model);
-        if (targetCooldown) {
-          return {
-            blocked: true,
-            ...await describeDispatchFailure(this, {
-              role, model, reason: describeCooldown(targetCooldown), resumed: selection.resumeForced, unavailable: true,
-            }),
-          };
-        }
 
-        const bucketReservation = ops(this).reserveCliBucket(model);
-        if (bucketReservation.blocked) return bucketReservation;
+        let primary = queue[0];
+        let consent = pinned ? null : tierTarget(this.store, primary);
+        let routed = consent && offeredFallback(this.store, primary);
+        let model = routed || primary;
+        let bucketReservation = null;
+        let firstAdmissionBlock = null;
+
+        const admissionCandidates = canWalkAdmission ? queue : [queue[0]];
+        for (const candidate of admissionCandidates) {
+          const candConsent = pinned ? null : tierTarget(this.store, candidate);
+          const candRouted = candConsent && offeredFallback(this.store, candidate);
+          const candModel = candRouted || candidate;
+          const candBoundPlan = resumeTurnPlan({
+            boundCheckout: Boolean(resumeWorktree) && Boolean(cleanRequestedSid),
+            cleanRequestedSid,
+            checkpoint,
+            existing: requestedExisting,
+            effectiveCwd: resumeWorktree?.effectiveCwd || workDir,
+            engineId: candModel.engine || "",
+            modelId: candModel.id || "",
+          });
+          if (candBoundPlan.issue) {
+            return {
+              blocked: true,
+              status: "unsafe_resume",
+              text: sessionBindingFailure(candBoundPlan.issue).message,
+            };
+          }
+          if (!isModelChannelEnabled(this.store, candModel)) {
+            firstAdmissionBlock ??= {
+              blocked: true,
+              ...await describeDispatchFailure(this, {
+                role,
+                model: candModel,
+                reason: `API channel "${candModel.channelName || candModel.providerId || candModel.id}" is disabled. ` +
+                  `Re-enable it in 模型供应商 → API 渠道 to dispatch this model.`,
+                unavailable: true,
+              }),
+            };
+            continue;
+          }
+          if (!modelHasRunnableAccount(this.store, candModel)) {
+            firstAdmissionBlock ??= accountUnavailable();
+            continue;
+          }
+          const candCooldown = modelCooldown(this.store, candModel);
+          if (candCooldown) {
+            firstAdmissionBlock ??= {
+              blocked: true,
+              ...await describeDispatchFailure(this, {
+                role, model: candModel, reason: describeCooldown(candCooldown), resumed: selection.resumeForced, unavailable: true,
+              }),
+            };
+            continue;
+          }
+          if ((candModel.mode !== "api" || candModel.mounted) && isEngineUpgrading(candModel.engine)) {
+            const installing = engineLockKind(candModel.engine) === "install";
+            firstAdmissionBlock ??= {
+              status: "engine_upgrading",
+              blocked: true,
+              text: installing
+                ? `[ENGINE_INSTALLING] The "${candModel.engine}" CLI is being installed right now. Wait for the install to finish and retry; no job was started.`
+                : `[ENGINE_UPGRADING] The "${candModel.engine}" CLI is being upgraded right now. Wait for the upgrade to finish and retry; no job was started.`,
+            };
+            continue;
+          }
+          const candReservation = ops(this).reserveCliBucket(candModel);
+          if (candReservation.blocked) {
+            firstAdmissionBlock ??= candReservation;
+            continue;
+          }
+          primary = candidate;
+          consent = candConsent;
+          routed = candRouted;
+          model = candModel;
+          bucketReservation = candReservation;
+          break;
+        }
+        if (!bucketReservation) return firstAdmissionBlock;
 
         const launchTurn = () => {
+          const finalSandboxBlock = checkResumeSandbox(model.engine);
+          if (finalSandboxBlock) return finalSandboxBlock;
           const workspaceBlock = checkWorkspace();
           if (routed && !sameTarget(routed, offeredFallback(this.store,primary)))
             return {blocked:true,status:"model_unavailable",text:"保底渠道或主账号状态已更新。请刷新策略后重试。"};
@@ -334,7 +382,6 @@ export function createDispatchMethods(ops) {
             };
           }
           const jobId = `job_${crypto.randomBytes(4).toString("hex")}`;
-          const logPath = path.join(this.store.dataDir, "jobs", `${jobId}.log`);
           const wt = !cleanRequestedSid && gitRepo?.isGit && (worktree === true || busyWriter())
             ? createJobWorktree({ ...gitRepo, dataDir: this.store.dataDir, jobId })
             : null;
@@ -344,59 +391,21 @@ export function createDispatchMethods(ops) {
             ? `[Git Worktree] You are running in an isolated Git worktree on branch ${activeWt.branch}. Keep edits here and use ephemeral ports (port: 0) for tests.\n`
             : "";
 
-          const now = Date.now();
-          const job = {
-            jobId,
-            role,
-            slot: cleanSlot,
-            title: requestedExisting?.title || sessionTitle,
-            promptPreview: String(prompt || "").trim().slice(0, 4000),
-            longRunGoal: initialLongRunGoal(prompt),
-            taskSummary: String(prompt || "").replace(/\s+/g, " ").trim().slice(0, 1200),
-            cwd: effectiveCwd,
-            originalCwd: checkpoint?.originalCwd || workDir,
-            sandbox: effectiveSandbox,
-            requestedSessionId: cleanRequestedSid,
-            ...(activeWt || checkpoint?.worktree ? { worktree: activeWt || checkpoint.worktree } : {}),
-            ...(conversationId && { conversationId }),
-            ...(clientAttribution && { client: clientAttribution }),
-            ...idempotency,
-            selectionMode: selection.mode,
-            requestedEffort: effort || roleCfg.effort || "medium",
-            appliedEffort: "",
-            engine: model.engine,
-            modelId: model.id,
-            modelDisplayName: ops(this).displayModelName(model),
-            channelName: model.channelName || "",
-            concurrencyBucket: bucketReservation.bucket.key,
-            ...(model.channelId && { channelId: model.channelId }),
-            ...(routed && routeLabel(primary,model)),
-      ...(model.selectedBillingId && {accountProfileId:model.selectedBillingId}),
-      ...(model.queueKey && {queueKey:model.queueKey}),
-            sessionId: "",
-            status: "running",
-            startedAt: now,
-            lastActivityAt: now,
-            lastCheckinAt: now,
-            lastLongRunAt: now,
-            lastSummary: "",
-            logPath,
-            outputPath: ops(this).outputPath(jobId),
-            activities: [],
-            ...(checkpoint?.fallbackChain?.length && { fallbackChain: checkpoint.fallbackChain }),
-            result: null,
-            error: null,
-            waiters: [],
-          };
-          ops(this).persistInitialJob(job, `[${new Date().toISOString()}] Job ${jobId} started (${role}:${cleanSlot}, cwd=${workDir})\n`, { checkpoint, wt });
-          this.jobs.set(jobId, job);
-          bucketReservation.release();
-          release({ jobId });
-          if (isWriter && !wt) {
-            this.activeWriters.set(wsKey, jobId);
-            this.activeWriters.set(repoKey, jobId);
-          }
-          ops(this).emitStateChange("job_status", { jobId });
+          const job = ops(this).registerJob({
+            jobId, role, slot: cleanSlot, title: requestedExisting?.title || sessionTitle,
+            prompt, cwd: effectiveCwd, conversationId, clientAttribution, idempotency,
+            selectionMode: selection.mode, requestedEffort: effort || roleCfg.effort || "medium",
+            model, writerKeys, bucketReservation, release, checkpoint, wt,
+            logHeader: `[${new Date().toISOString()}] Job ${jobId} started (${role}:${cleanSlot}, cwd=${workDir})\n`,
+            details: {
+              originalCwd: checkpoint?.originalCwd || workDir,
+              sandbox: effectiveSandbox,
+              requestedSessionId: cleanRequestedSid,
+              ...(activeWt || checkpoint?.worktree ? { worktree: activeWt || checkpoint.worktree } : {}),
+              ...(routed && routeLabel(primary, model)),
+              ...(checkpoint?.fallbackChain?.length && { fallbackChain: checkpoint.fallbackChain }),
+            },
+          });
 
           if (routed) {
             const summary = fallbackNotice(job);
@@ -405,12 +414,12 @@ export function createDispatchMethods(ops) {
           }
           ops(this).startStallGatekeeper(job);
           const runPromise = ops(this).runAskTurn({
-            job, wt: activeWt, wsKey, repoKey, jobId, role, model, cleanRequestedSid, requestedExisting,
-            gitRepo, prompt, effectiveCwd, effort, roleCfg, effectiveSandbox, worktreeHint, checkpoint,
+            job, wt: activeWt, jobId, role, model, cleanRequestedSid, requestedExisting,
+            prompt, effectiveCwd, effort, roleCfg, effectiveSandbox, worktreeHint, checkpoint,
             explicitTitle, sessionTitle, cleanSlot, consent:routed ? null : consent, dispatchRevision:this.store.settings.strategyRevision,
-            disposable,
+            disposable, allowQueueFailover,
           });
-          return { job, jobId, logPath, runPromise };
+          return { job, jobId, logPath: job.logPath, runPromise };
         };
 
         // Doubao keeps ONE shared login directory: registering the job must never interleave with

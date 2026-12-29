@@ -1,45 +1,23 @@
-import { spawn } from "node:child_process";
-import { bindAcpTransport } from "../acp-base/transport.mjs";
+import { resolveCliBinary } from "../../core/downstream/execution.mjs";
+import { bindAcpTransport, initializeAcp } from "../acp-base/transport.mjs";
 import { decideOraclePermission } from "../acp-base/permissions.mjs";
-import { armAcpIdle, closeAcpClient } from "../acp-base/lifecycle.mjs";
-import { SLOT_TIER_COLD, SLOT_TIER_HOT } from "../acp-base/pool.mjs";
-import { launchForShell, markRateLimitError } from "./env.mjs";
+import { armAcpIdle, closeAcpClient, spawnAcpChild } from "../acp-base/lifecycle.mjs";
+import { SLOT_TIER_HOT } from "../acp-base/pool.mjs";
+import { markRateLimitError } from "./env.mjs";
 import { beginPromptGeneration, belongsToPrompt } from "./afterglow.mjs";
 
-export function resolveAcpBinary(engine) {
-  const bin = engine.resolveBinaryFn?.(engine.descriptor);
-  if (!bin?.command) {
-    throw new Error(`${engine.descriptor.labelEn || engine.id} CLI is not installed. Install via: ${engine.descriptor.installCmd || "(see docs)"}`);
-  }
-  return bin;
-}
 /**
  * Spawn one ACP child for a working directory and wire its JSON-RPC transport.
  * The state object is registered on `engine.clients` as soon as the handshake
  * completes (or earlier for a cancellable one-shot probe).
  */
-export async function connectAcpClient(engine, { cwdKey, poolKey, normalizedCwd, env, extraArgs, fingerprint, signal }) {
+export async function connectAcpClient(engine, { cwdKey, poolKey, normalizedCwd, env, extraArgs, fingerprint, signal, initializeTimeoutMs = 20_000 }) {
   signal?.throwIfAborted();
-  const bin = resolveAcpBinary(engine);
-  const launched = launchForShell(bin.command, [...(engine.descriptor.args || []), ...extraArgs], bin.useShell);
-  const ticket = await engine.processBudget.acquire({
-    lane: engine.probeOnly ? "probe" : "business",
-    tier: engine.probeOnly ? SLOT_TIER_COLD : SLOT_TIER_HOT,
-    deferrable: Boolean(engine.probeOnly && engine.deferrableProbe),
+  const args = [...(engine.descriptor.args || []), ...extraArgs];
+  const { proc, ticket, slotTier } = await spawnAcpChild(engine, resolveCliBinary(engine), args, {
+    cwd: normalizedCwd, env, signal, tier: SLOT_TIER_HOT,
   });
-  let proc;
-  try {
-    signal?.throwIfAborted();
-    if (engine.shuttingDown) throw new Error("ACP engine is shutting down");
-    proc = spawn(launched.command, launched.args, {
-      cwd: normalizedCwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      ...(launched.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-      env,
-    });
-  } catch (error) { ticket.release(); throw error; }
-  const state = { budgetTicket: ticket, slotTier: engine.probeOnly ? SLOT_TIER_COLD : SLOT_TIER_HOT,
+  const state = { budgetTicket: ticket, slotTier,
     inUse: engine.probeOnly ? 1 : 0, proc, cwdKey, poolKey, extraArgs, reapIdleMs: engine.reapIdleMs,
     afterglow: new Map(), turns: new Map(), promptGenerations: new Map(), cwd: normalizedCwd,
     proxyFingerprint: fingerprint, initialized: false, agentInfo: null,
@@ -116,9 +94,7 @@ export async function connectAcpClient(engine, { cwdKey, poolKey, normalizedCwd,
   // A one-shot probe must be able to stop a subprocess before initialize completes.
   engine.clients.set(poolKey, state);
   try {
-    const init = await state.request("initialize", {
-      protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "agent-relay", version: "1.0.0" },
-    }, 20_000);
+    const init = await initializeAcp(state, initializeTimeoutMs);
     signal?.throwIfAborted();
     if (engine.shuttingDown) throw new Error("ACP engine is shutting down");
     state.agentInfo = init?.agentInfo || null;
@@ -126,6 +102,7 @@ export async function connectAcpClient(engine, { cwdKey, poolKey, normalizedCwd,
     armAcpIdle(state);
     return state;
   } catch (err) {
+    state.inUse = 0;
     await closeAcpClient(state, { force: true });
     if (proc.pid == null && engine.clients.get(poolKey) === state) engine.clients.delete(poolKey);
     throw markRateLimitError(err, state.stderrRing.join("\n"));

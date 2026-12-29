@@ -58,6 +58,45 @@ export function modelPillLabels(models, nameOf, pricingModels) {
 export function createModelSection(ctx) {
   const { esc, L, isEn, iconSvg, getState, view } = ctx;
 
+  const refreshing = new Set();
+
+  async function refreshModels() {
+    const eid = view.engineId;
+    if (!eid || refreshing.has(eid)) return;
+    refreshing.add(eid);
+    ctx.scheduleRender();
+    try {
+      const result = await ctx.api(`/api/cli-engines/${encodeURIComponent(eid)}/models/refresh`, { method: "POST" });
+      if (view.engineId !== eid) return;
+      const fresh = ["updated", "unchanged"].includes(result?.status) && result.count > 0;
+      if (!result?.ok || result.engineId !== eid || !result.state?.settings || (!fresh && result.status !== "builtin")) {
+        const messages = {
+          empty: L("CLI 未返回可用模型，已保留原列表", "No models returned. Previous list kept."),
+          timeout: L("获取模型超时，请稍后重试", "Model discovery timed out. Try again."),
+          busy: L("CLI 正忙，请稍后重试", "CLI busy. Try again."),
+          login_required: L("请先登录并启用当前账号", "Sign in and enable the current account first."),
+          unavailable: L("CLI 不可用，请检查安装状态", "CLI unavailable. Check the installation."),
+          unsupported: L("此 CLI 不支持自动获取模型", "This CLI cannot list models."),
+          superseded: L("账号或配置已变化，请重新获取", "Account or configuration changed. Refresh again."),
+        };
+        ctx.showToast(messages[result?.status] || L("获取模型失败，请稍后重试", "Could not load models. Try again."), "error");
+        return;
+      }
+      ctx.applyPayload(result);
+      if (!view.modelsDirty) initWhitelistSet(eid);
+      const count = result.count;
+      const message = result.status === "builtin" ? L("使用内置模型清单", "Using the built-in model list")
+        : result.status === "unchanged" ? L("模型列表已是最新", "Model list is up to date")
+        : L(`已获取 ${count} 个模型`, `Loaded ${count} models`);
+      ctx.showToast(message);
+    } catch (error) {
+      if (view.engineId === eid) ctx.showError(L("获取模型失败", "Could not load models"), error);
+    } finally {
+      refreshing.delete(eid);
+      ctx.scheduleRender();
+    }
+  }
+
   function allDiscoveredModels(eid) {
     const st = getState() || {};
     if (eid === "deepseek-harness") {
@@ -138,6 +177,7 @@ export function createModelSection(ctx) {
     const concreteLoggedOut =
       liveAcc?.status === "logged_out" || eng.status === "unauthenticated" || allProfilesLoggedOut;
     const isLoggedOut = !loggingIn && !hasSignedInAccount && eid !== "opencode" && concreteLoggedOut;
+    const loading = refreshing.has(eid);
     const discoveredRaw = allDiscoveredModels(eid);
     const discovered = dedupeDiscoveredModels(discoveredRaw);
     const baseNameOf = (m) => (isEn() ? m.displayName || m.modelName || m.id : m.displayNameZh || m.displayName || m.modelName || m.id);
@@ -185,10 +225,10 @@ export function createModelSection(ctx) {
       ${loggedOutNotice}
       ${pillsHtml}
       <div class="row" style="gap:8px;flex-wrap:wrap;padding-top:2px">
-        <button class="btn xs" data-action="cd-refresh-models">${iconSvg("refresh")} ${esc(L("重新获取模型", "Refresh models"))}</button>
+        <button class="btn xs" data-action="cd-refresh-models" ${loading ? 'disabled aria-busy="true"' : ""}>${iconSvg("refresh")} ${esc(loading ? L("正在获取模型…", "Loading models…") : L("重新获取模型", "Refresh models"))}</button>
       </div>
     </div>`;
   }
 
-  return { allDiscoveredModels, initWhitelistSet, renderModelsSection };
+  return { allDiscoveredModels, initWhitelistSet, renderModelsSection, refreshModels };
 }

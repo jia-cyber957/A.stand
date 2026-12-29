@@ -12,6 +12,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { ClientRegistry } from "../src/core/clients.mjs";
+import { checkUpstreamAdapters, listHostDescriptors } from "../src/core/upstream/index.mjs";
 import { RelayStore } from "../src/core/store.mjs";
 import { createDaemonHttpServer } from "../src/daemon/http-server.mjs";
 import {
@@ -72,6 +73,79 @@ const write = (file, content) => {
   return file;
 };
 const read = (file) => fs.readFileSync(file, "utf8");
+
+test("HTTP and stdio probes verify the endpoint and credential fields, never unrelated text", { timeout: TIMEOUT }, t => {
+  const fx = fixture(t);
+  for (const host of listHostDescriptors(fx.options)) {
+    fs.mkdirSync(host.root, { recursive: true });
+    const result = configureUpstreamHost({ ...fx.options, hostId: host.id, transport: "stdio" });
+    assert.equal(result.host.mcpStatus, "configured", host.id);
+    const changed = read(host.mcp.path).replace(MCP_URL, "http://127.0.0.1:8888/mcp");
+    write(host.mcp.path, changed);
+    assert.equal(fx.host(host.id).mcpStatus, "outdated", host.id);
+  }
+  const cursor = fx.host("cursor");
+  const token = fx.registry.getSetupToken(cursor.clientId);
+  const save = entry => write(cursor.mcpPath, JSON.stringify({ mcpServers: { "a-stand": entry } }));
+  save({ url: MCP_URL, note: token });
+  assert.equal(fx.host("cursor").mcpStatus, "outdated");
+  save({ url: "https://example.org/127.0.0.1/mcp", headers: { Authorization: "Bearer " + token }, note: MCP_URL });
+  const before = read(cursor.mcpPath);
+  assert.equal(configureUpstreamHost({ ...fx.options, hostId: "cursor" }).code, "FOREIGN_ASTAND_ENTRY");
+  assert.equal(removeUpstreamHost({ ...fx.options, hostId: "cursor" }).code, "FOREIGN_ASTAND_ENTRY");
+  assert.equal(read(cursor.mcpPath), before);
+});
+
+test("read-only upstream checks match managed configuration, historical handshakes and live wake policy", { timeout: TIMEOUT }, async t => {
+  const fx = fixture(t);
+  fx.registry.store.updateTopSettings({ asyncBackgroundMode: true });
+  const server = await createDaemonHttpServer({
+    port: 0, store: fx.registry.store, clientRegistry: fx.registry,
+    orchestrator: { getDashboardState: async () => ({ settings: { enabled: true } }) },
+  });
+  t.after(() => server.close());
+  const options = { ...fx.options, port: server.port, mcpUrl: server.mcpUrl() };
+  for (const host of listHostDescriptors(options)) {
+    fs.mkdirSync(host.root, { recursive: true });
+    const result = configureUpstreamHost({ ...options, hostId: host.id });
+    assert.equal(result.host.status, "configured", host.id);
+    if (host.id === "antigravity") fx.registry.recordHandshake(result.client.id, { name: host.label, transport: "http" });
+    if (host.id === "claude-code") fx.registry.update(result.client.id, { enabled: false, wakeMode: "mcp_long_poll" });
+  }
+  const before = ["clients.json", "secrets.json", "settings.json"].map(file => path.join(fx.dataDir, file));
+  const snapshot = before.map(read);
+  const result = await checkUpstreamAdapters(options);
+  assert.equal(result.reachable, true);
+  assert.equal(result.hosts.length, 8);
+  for (const host of result.hosts) {
+    assert.equal(host.installed, true);
+    assert.equal(host.status, "configured", host.id);
+    assert.equal(host.handshake, host.id === "antigravity");
+    assert.equal(host.enabled, host.id !== "claude-code");
+    assert.equal(host.doorbellCapable, ["antigravity", "claude-code"].includes(host.id));
+    assert.equal(host.wakeMode, host.id === "antigravity" ? "terminal_doorbell" : "mcp_long_poll");
+  }
+  assert.deepEqual(before.map(read), snapshot);
+  assert.doesNotMatch(JSON.stringify(result), /ast_|cli_|astand-upstream-hosts-|Bearer/);
+  const missing = path.join(fx.root, "unused");
+  const detached = await checkUpstreamAdapters({ ...options, dataDir: missing });
+  assert.equal(detached.reachable, false, "another data directory must not count as this daemon");
+  assert.ok(detached.hosts.every(h => !h.handshake && h.enabled === null && h.mcpStatus === "outdated"));
+  assert.ok(!fs.existsSync(missing), "inspection must not initialize the data directory");
+});
+
+test("upstream inspection does not create credentials or infer an active connection from a missing slot", { timeout: TIMEOUT }, async t => {
+  const fx = fixture(t);
+  const root = install(fx.home, ".cursor");
+  const file = write(path.join(root, "mcp.json"), JSON.stringify({ mcpServers: { "a-stand": { url: MCP_URL } } }));
+  const before = read(file);
+  const { reachable, hosts } = await checkUpstreamAdapters({ ...fx.options, port: 0 });
+  assert.equal(reachable, false);
+  assert.equal(hosts.find(h => h.id === "cursor").mcpStatus, "outdated");
+  assert.ok(hosts.filter(h => h.id !== "cursor").every(h => !h.installed && h.status === "not_installed"));
+  assert.equal(read(file), before);
+  assert.equal(fx.registry.listPublic().length, 0);
+});
 
 test("detection reports all five host states and never leaks a token", { timeout: TIMEOUT }, (t) => {
   const fx = fixture(t);

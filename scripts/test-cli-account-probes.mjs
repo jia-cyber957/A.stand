@@ -377,7 +377,10 @@ await test("Junie requires credential evidence and ignores placeholders and stal
   engine.listModels = async () => { engine.modelsFetchedAt += 1; return engine.latestModels = [placeholder, model]; };
   await discover();
   assert.equal(engine.accountModelCount, 1);
-  engine.listModels = async () => { engine.modelsFetchedAt += 1; return engine.latestModels; };
+  engine.listModels = async (_force, options) => {
+    if (options?.freshOnly) throw new Error("Junie discovery failed");
+    return engine.latestModels;
+  };
   await discover();
   assert.equal(engine.accountModelCount, 0);
 }));

@@ -165,8 +165,8 @@ const privateMethods = {
   ...reviewMethods.private,
   ...worktreeMethods,
   runAskTurn(args) {
-    const { job, wt, wsKey, repoKey } = args;
-    return askContext.run({ orchestrator: this, job, wt, wsKey, repoKey }, () => askTurnMethods.runAskTurn.call(this, args));
+    const { job, wt } = args;
+    return askContext.run({ orchestrator: this, job, wt }, () => askTurnMethods.runAskTurn.call(this, args));
   },
   getEngine(engineId, isolated) {
     const engine = cliEnginesMethods.private.getEngine.call(this, engineId, isolated);
@@ -239,6 +239,23 @@ const privateMethods = {
     processBudget.setLimit(resolveProcessLimit(this.store?.settings?.maxConcurrency));
     return processBudget.limit;
   },
+  /**
+   * Align the OS memory watermark guard with the global `memoryProtectionEnabled` toggle.
+   * Default OFF so low-RAM hosts are never hard-rejected unless the user opts in.
+   */
+  syncMemoryProtection() {
+    const enabled = this.store?.settings?.memoryProtectionEnabled === true;
+    if (enabled) {
+      this.watermarkGuard?.start();
+      if (this.watermarkGuard) processBudget.attachWatermarkGuard(this.watermarkGuard);
+    } else {
+      this.watermarkGuard?.stop();
+      if (this.watermarkGuard && processBudget.watermarkGuard === this.watermarkGuard) {
+        processBudget.attachWatermarkGuard(null);
+      }
+    }
+    return enabled;
+  },
   recordActivity(job, entry) {
     if (job.status === "running" && (entry?.kind || entry?.type) === "output" &&
         Number.isSafeInteger(entry.outputChars) && entry.outputChars >= 0) {
@@ -265,6 +282,7 @@ const privateMethods = {
 
 // Keep the public methods on the original prototype with class-method descriptors.
 const publicMethods = {
+  refreshCliModels: cliEnginesMethods.public.refreshCliModels,
   invalidateCliCaches: cliEnginesMethods.public.invalidateCliCaches,
   attachQuotaRegistry(registry) {
     this.quotaRegistry = registry;
@@ -318,6 +336,9 @@ const publicMethods = {
   syncProcessBudget() {
     return ops(this).syncProcessBudget();
   },
+  syncMemoryProtection() {
+    return ops(this).syncMemoryProtection();
+  },
 };
 
 export class RelayOrchestrator {
@@ -356,8 +377,8 @@ export class RelayOrchestrator {
     this.stateListeners = new Set();
     this.watermarkGuard = new SystemWatermarkGuard({
       onSample: (sample) => { void processBudget.handleWatermark(sample).catch(() => {}); },
-    }).start();
-    processBudget.attachWatermarkGuard(this.watermarkGuard);
+    });
+    ops(this).syncMemoryProtection();
     ops(this).syncProcessBudget();
     ops(this).recoverOrphanedJobs();
     this.modelCooldowns = new ModelCooldowns(store, {

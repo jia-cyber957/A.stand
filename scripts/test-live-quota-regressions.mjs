@@ -179,19 +179,22 @@ test("WorkBuddy OAuth authorize -> quota round-trip injects enterprise headers a
     });
     view.syncPage("plugins");
     await new Promise((r) => setTimeout(r, 15));
-    return view.renderPage();
+    return { list: view.renderPage(), drawer: view.renderModal({ form: "manage", id: "workbuddy-quota", key: 1 }) };
   };
   const disabledHtml = await makeCard({ enabled: false });
-  assert.match(disabledHtml, /开启开关后可浏览器授权/);
+  assert.match(disabledHtml.list, /未启用/);
+  assert.doesNotMatch(disabledHtml.list, /plugin-quick-auth/);
   const runningHtml = await makeCard({ enabled: true, running: "authorize" });
-  assert.match(runningHtml, /data-action="plugin-cancel-auth"/);
+  assert.match(runningHtml.list, /等待浏览器授权/);
+  assert.match(runningHtml.drawer, /data-action="plugin-cancel-auth"/);
   const authorizedHtml = await makeCard({
     enabled: true, configuredSlots: ["cn_oauth"], status: "ok",
     snapshots: [{ region: "cn", windows: [{ label: "Base credits", used: 250, limit: 1000, remaining: 750, remainingPercent: 75, unit: "credits" }] }],
   });
-  assert.match(authorizedHtml, /已授权 · 国内/);
-  assert.match(authorizedHtml, /m9 12 2 2 4-4/); // check shield, not alert shield
-  assert.match(authorizedHtml, /Base credits/);
+  assert.match(authorizedHtml.list, /已就绪/);
+  assert.doesNotMatch(authorizedHtml.list, /plugin-quick-auth/);
+  assert.match(authorizedHtml.list, /m9 12 2 2 4-4/); // check shield, not alert shield
+  assert.doesNotMatch(authorizedHtml.list + authorizedHtml.drawer, /Base credits|role="progressbar"/);
 });
 
 test("Qoder local auth check detects non-empty .auth/user and rejects empty/missing", () => {
@@ -209,7 +212,7 @@ test("Qoder local auth check detects non-empty .auth/user and rejects empty/miss
   }
 });
 
-test("Provider cards use clean single/dual circles with zero stacked quota text and full hover tooltips", () => {
+test("Provider cards show bare balances, clean no-quota rows and real quota rings", () => {
   setState({
     settings: { lang: "zh" },
     engines: {
@@ -251,18 +254,20 @@ test("Provider cards use clean single/dual circles with zero stacked quota text 
   assert.equal(accountQuotaItems("minimax", "default").length, 2);
   const mmHtml = renderProviderCard("minimax");
   assert.doesNotMatch(mmHtml, /pv-quota-text/, "no stacked text block under card");
-  assert.doesNotMatch(mmHtml, /qw-value/, "no inline value dumped under circle in cardMode");
-  assert.doesNotMatch(mmHtml, /qw-expiry/, "no inline expiry dumped under circle in cardMode");
-  assert.match(mmHtml, /qw-single_ring/, "MiniMax credit balance renders as a complete single ring");
-  assert.match(mmHtml, /qw-tip/, "MiniMax circle carries hover tooltip");
+  const visible = mmHtml.split("<template")[0];
+  assert.match(visible, /qw-value_only/);
+  assert.match(visible, /6,267\.81 积分/);
+  assert.match(visible, /12\/31 到期/);
+  assert.doesNotMatch(mmHtml, /qw-circle|qw-track|qw-rings|qw-initial/);
+  assert.match(mmHtml, /qw-tip/, "balance carries hover tooltip");
   assert.match(mmHtml, /CN[\s\S]*6,267\.81/, "tooltip includes CN credits");
   assert.match(mmHtml, /Global[\s\S]*3,000\.85/, "tooltip includes Global credits");
   assert.match(mmHtml, /2026-12-31/, "tooltip includes expiry date");
 
   const dbHtml = renderProviderCard("doubao");
   assert.doesNotMatch(dbHtml, /pv-quota-text/);
-  assert.match(dbHtml, /qw-tip/);
-  assert.match(dbHtml, /请在插件页浏览器授权豆包/);
+  assert.match(dbHtml, /data-quota="no"/);
+  assert.doesNotMatch(dbHtml, /pv-account-row|qw-initial|qw-circle/);
 
   const cbHtml = renderProviderCard("codebuddy");
   assert.doesNotMatch(cbHtml, /pv-quota-text/);

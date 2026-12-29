@@ -60,6 +60,7 @@ export function defaultSettings() {
     apiFallbacks: {},
     retentionDays: 30,
     autoFallbackOnLimit: true,
+    memoryProtectionEnabled: false,
     asyncBackgroundMode: false,
     inspectorEnabled: false,
     inspectorModelId: "",
@@ -282,6 +283,10 @@ export function loadSettings(store) {
       ? raw.retentionDays
       : clampInt(raw.retentionDays, 0, 3650, def.retentionDays),
     autoFallbackOnLimit: typeof raw.autoFallbackOnLimit === "boolean" ? raw.autoFallbackOnLimit : def.autoFallbackOnLimit,
+    memoryProtectionEnabled:
+      typeof raw.memoryProtectionEnabled === "boolean"
+        ? raw.memoryProtectionEnabled
+        : def.memoryProtectionEnabled,
     allowHephaestusFullAccess:
       typeof raw.allowHephaestusFullAccess === "boolean"
         ? raw.allowHephaestusFullAccess
@@ -386,10 +391,12 @@ export function loadCooldowns(store) {
     ? Object.fromEntries(Object.entries(rotations).filter(([, entry]) =>
       typeof entry?.engine === "string" && typeof entry?.profileId === "string"))
     : {};
-  // Old billing locks had no deadline. Retire only these buckets, preserving sticky rotation.
+  // Old billing locks had no deadline, and legacy SYSTEM_MEMORY_PRESSURE circuit-open entries
+  // were mis-attributed host memory errors (#77). Retire only these buckets, preserving sticky rotation.
   let migrated = false;
   for (const [key, entry] of Object.entries(items)) {
-    if (entry?.reason === "balance_depleted" && entry.manualOnly === true) {
+    if ((entry?.reason === "balance_depleted" && entry.manualOnly === true) ||
+        (entry?.reason === "circuit_open" && /\[SYSTEM_MEMORY_PRESSURE\]/i.test(String(entry?.diagnostic || "")))) {
       delete items[key];
       migrated = true;
     }

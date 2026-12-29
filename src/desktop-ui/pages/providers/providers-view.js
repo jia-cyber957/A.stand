@@ -1,6 +1,7 @@
+import { hasQuotaReading } from "../../../core/queue-key.mjs";
 import { engineIconSvg, iconSvg } from "../../core/icons.js";
 import { esc, privacyBlur } from "../../core/formatting.js";
-import { channelCooldownModels, providerHasUsableAccount } from "../../core/provider-engines.js";
+import { channelCooldownModels, engineModelCount, providerHasUsableAccount } from "../../core/provider-engines.js";
 import { isEn, t } from "../../core/translations.js";
 import { state, ui } from "../../core/ui-state.js";
 import { ENGINE_ORDER, modelById, roleQueue } from "../../core/model-catalog.js";
@@ -54,7 +55,7 @@ function renderChannelRow(channel) {
         <div class="channel-row-sub">
           ${rawKey ? `<span class="mono" title="${esc(L("API Key", "API Key"))}">${privacyBlur(rawKey, ui.privacyMask)}</span>` : ""}
           ${rawKey ? `<span class="channel-row-sep">·</span>` : ""}
-          <span class="mono truncate" title="${esc(channel.baseUrl || "")}">${privacyBlur(channel.baseUrl, ui.privacyMask)}</span>
+          <span class="mono truncate" title="${esc(ui.privacyMask ? "" : channel.baseUrl || "")}">${privacyBlur(channel.baseUrl, ui.privacyMask)}</span>
           <span class="channel-row-sep">·</span>
           <span class="channel-row-count">${esc(modelCount)}</span>
         </div>
@@ -103,28 +104,32 @@ export function renderProvidersPage() {
 
   // Queue membership comes from configured role IDs, not the asynchronous quota projection.
   const queuedEngines = new Set();
+  const queuedDshModels = new Set();
+  const disabled = new Set(channels.filter(c => c.enabled === false).map(c => c.id));
   for (const role of ["oracle", "hephaestus"]) {
     for (const modelId of roleQueue(role)) {
       const model = modelById(modelId);
       const nativeAccount = model?.authType === "account" || model?.providerId === "deepseek-account";
-      if (model?.engine && ((!model.channelId && model.mode === "cli") || nativeAccount)) queuedEngines.add(model.engine);
+      if (!model?.engine || disabled.has(model.channelId)) continue;
+      if (model.engine === "deepseek-harness" && model.channelId && !nativeAccount) {
+        queuedDshModels.add(model.id);
+      } else if (model.mode !== "cli" && !nativeAccount && !model.mounted) continue;
+      queuedEngines.add(model.engine);
     }
   }
   const owners = quotaAuthorities(state);
-  const hasLiveQuota = (eid) => engineQuotaItems(eid).some((item) => item.displayMode && item.displayMode !== "none");
-  const hasModels = (eid) => {
-    if (eid === "codex") return Array.isArray(state?.codexModels) && state.codexModels.length > 0;
-    if (eid === "deepseek-harness") return (state?.dshModels || []).some((m) => m && (m.authType === "account" || m.providerId === "deepseek-account"));
-    return (state?.cliSubModels?.[eid] || []).some((m) => m && !m.isDefault);
-  };
+  const hasLiveQuota = (eid) => engineQuotaItems(eid).some(hasQuotaReading);
   const groups = providerSeats(displayedIds.map((id) => ({
-    id, usable: providerHasUsableAccount(id), queued: queuedEngines.has(id),
-    roster: providerRoster(owners, id), quota: hasLiveQuota(id), models: hasModels(id),
+    id, queued: queuedEngines.has(id),
+    usable: providerHasUsableAccount(id) || (id === "deepseek-harness" && queuedDshModels.size > 0 && engines[id].installed),
+    roster: providerRoster(owners, id), quota: hasLiveQuota(id), models: engineModelCount(id) > 0,
   })), Array.isArray(ui.quotaItems));
   const { signedWithQuota, signedWithoutQuota } = groups;
 
   const grid = (key, ids, extraClass = "pv-grid-3") => (ids.length
-    ? `<div class="pv-card-grid ${extraClass}" data-pv-node="grid:${key}">${ids.map((id) => renderProviderCard(id, { inQueue: key === "queue" })).join("")}</div>`
+    ? `<div class="pv-card-grid ${extraClass}" data-pv-node="grid:${key}">${ids.map((id) => renderProviderCard(id, {
+      usable: key !== "signed-out", mountedCount: id === "deepseek-harness" ? queuedDshModels.size : 0,
+    })).join("")}</div>`
     : "");
   const zone = (key, title, ids, extraClass) => (ids.length
     ? `<div class="pv-zone" data-pv-node="zone:${key}">
@@ -137,7 +142,7 @@ export function renderProvidersPage() {
         <div class="section-head" data-pv-node="heading:signed"><span class="section-title">${esc(L("已登录", "Signed in"))}</span><span class="section-sub nums">${groups.signed.length}</span></div>
         ${grid("signed-with-quota", signedWithQuota)}
         ${signedWithQuota.length && signedWithoutQuota.length
-          ? `<div class="pv-quota-divider" data-pv-node="divider:quota" aria-hidden="true"><span class="pv-quota-line"></span><span class="pv-quota-dot"></span><span class="pv-quota-line"></span></div>`
+          ? `<div class="pv-quota-divider" data-pv-node="divider:quota"><span class="pv-quota-line"></span>${esc(L("以下已登录 · 无额度接口", "Signed in · No Quota API"))}<span class="pv-quota-line"></span></div>`
           : ""}
         ${grid("signed-without-quota", signedWithoutQuota)}
       </div>`

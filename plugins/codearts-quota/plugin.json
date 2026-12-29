@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "codearts-quota",
+  "name": "CodeArts Quota",
+  "version": "1.0.0",
+  "author": "A.stand contributors (adapted from yuweihao17 and Sakura-Natsu)",
+  "license": "MIT",
+  "entry": "index.mjs",
+  "allowedDomains": [
+    "snap-access.cn-north-4.myhuaweicloud.com",
+    "snap-access.ap-southeast-1.myhuaweicloud.com",
+    "opengw.developer.huaweicloud.com"
+  ],
+  "credentials": [
+    { "id": "sts", "label": "CodeArts temporary STS credentials (JSON)", "localSign": true }
+  ]
+}

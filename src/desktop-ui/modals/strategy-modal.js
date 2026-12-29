@@ -14,7 +14,7 @@ function validLimit(value) {
 
 function limitHint(value) {
   if (!validLimit(value)) return bilingual("请输入正整数。", "Enter a positive integer.");
-  return bilingual(`每个 CLI 最多同时跑 ${value} 路。`, `Each CLI runs at most ${value} jobs at once.`);
+  return bilingual(`每个队列模型条目最多同时跑 ${value} 路。`, `Each queue entry runs at most ${value} jobs at once.`);
 }
 
 function fields(strategy) {
@@ -54,8 +54,8 @@ function renderDispatchControls(draft, disabled) {
       </div>
       <div class="strategy-control-card">
         <div class="strategy-control-head">
-          <span>${esc(bilingual("单 CLI 最大并发", "Max concurrency per CLI"))}</span>
-          <button type="button" class="switch ${enabled ? "on" : ""}" data-action="strategy-concurrency-toggle" role="switch" aria-checked="${enabled}" aria-label="${esc(bilingual("单 CLI 最大并发开关", "Max concurrency per CLI switch"))}" ${disabled}></button>
+          <span>${esc(bilingual("单队列条目最大并发", "Max concurrency per queue entry"))}</span>
+          <button type="button" class="switch ${enabled ? "on" : ""}" data-action="strategy-concurrency-toggle" role="switch" aria-checked="${enabled}" aria-label="${esc(bilingual("单队列条目最大并发开关", "Max concurrency per queue entry switch"))}" ${disabled}></button>
         </div>
         <div class="strategy-concurrency-row">
           ${[1, 2, 3].map((n) => `<button type="button" class="btn xs strategy-concurrency-btn ${enabled && concurrency === n ? "primary" : ""}" data-action="strategy-concurrency" data-value="${n}" aria-pressed="${enabled && concurrency === n}" ${enabled && !disabled ? "" : "disabled"}>${n}</button>`).join("")}

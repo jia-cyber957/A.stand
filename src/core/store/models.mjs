@@ -1,3 +1,4 @@
+import { normalizeModelCatalog } from "../downstream/catalog.mjs";
 import { splitSlot } from "../queue-key.mjs";
 import { CLI_DEFAULT_MODELS_MAP, CLI_ENGINES_META } from "../constants.mjs";
 import { EXTENSIBLE_CLI_PRESETS, RETIRED_CLI_ENGINE_ID } from "../cli-registry.mjs";
@@ -286,41 +287,29 @@ export function isModelExplicitlySelected(store, model) {
 
 /** Every statically discovered model (library + API channels + DSH config), deduplicated by id. */
 export function listDiscoveredModels(store) {
-  const rows = new Map();
-  const add = (model) => {
-    if (!model?.id || rows.has(model.id) || isLegacyDefaultModelId(model.id)) return;
-    const { apiKey, ...safe } = model;
-    rows.set(model.id, safe);
-  };
-  for (const model of store.settings.models) add(model);
+  const rows = [...store.settings.models];
   for (const channel of store.settings.channels) {
     for (const entry of channel.models) {
       const resolved = resolveChannelModel(store, channel, entry);
-      add({ ...(resolved || entry), channelId: channel.id, channelName: channel.name });
+      rows.push({ ...(resolved || entry), channelId: channel.id, channelName: channel.name });
     }
   }
-  for (const model of readDshConfigModels()) add(model);
+  for (const model of readDshConfigModels()) rows.push(model);
   for (const models of Object.values(CLI_DEFAULT_MODELS_MAP)) {
     for (const model of models) {
       const known = store.settings.models.find((candidate) => candidate.id === model.id);
-      add(known || { ...model, mode: "cli", providerId: model.engine, baseUrl: "" });
+      rows.push(known || { ...model, mode: "cli", providerId: model.engine, baseUrl: "" });
     }
   }
-  return [...rows.values()];
+  return normalizeModelCatalog(rows);
 }
 
 /** Combine the saved catalog with the models already discovered by the running engine adapters. */
 export function collectLiveModels(orchestrator, store = orchestrator?.store) {
-  const rows = new Map();
-  const add = (model) => {
-    if (!model?.id || rows.has(model.id) || isLegacyDefaultModelId(model.id)) return;
-    const { apiKey, ...safe } = model;
-    rows.set(model.id, safe);
-  };
-  if (store) for (const model of listDiscoveredModels(store)) add(model);
+  const rows = store ? listDiscoveredModels(store) : [];
   const addCatalog = (engineId, models) => {
     for (const model of Array.isArray(models) ? models : []) {
-      add({ ...model, id: model?.id, engine: model?.engine || engineId });
+      rows.push(model?.engine ? model : { ...model, engine: engineId });
     }
   };
   for (const [engineId, engine] of Object.entries(orchestrator?.engines || {})) {
@@ -331,7 +320,7 @@ export function collectLiveModels(orchestrator, store = orchestrator?.store) {
     addCatalog(engineId, base?.junieCatalog);
     addCatalog(engineId, base?.latestModels);
   }
-  return [...rows.values()];
+  return normalizeModelCatalog(rows);
 }
 
 /** Show pricing for every discovered model, including models outside the user's whitelist. */

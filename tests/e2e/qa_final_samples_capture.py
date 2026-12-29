@@ -5,7 +5,7 @@ a genuinely failed headless-engine job via MCP, two locally installed plugins
 via the real import UI). No DOM fabrication, no page.route() against our own
 backend. Captures five states in light AND dark at the same 1280x800 viewport:
 
-  1. plugins page: >=2 installed plugin cards in the same row / two columns
+  1. plugins page: >=2 installed plugins in a single compact list
   2. roles page: a queue slot with a real persisted cooldown, diag expanded
   3. providers page: cooled primary account widget + backup account present
   4. observability: a failed recent-run row clicked open, redacted diag shown
@@ -79,9 +79,6 @@ def install_plugin(page, fixture_dir, pid):
     page.click('[data-action="plugin-import"]')
     page.wait_for_selector("#plugin-path", timeout=15000)
     page.fill("#plugin-path", str(fixture_dir))
-    page.click('[data-action="plugin-preview"]')
-    page.wait_for_selector("#plugin-consent", timeout=20000)
-    page.check("#plugin-consent")
     page.click('[data-action="plugin-install"]')
     page.wait_for_selector(f'[data-action="plugin-toggle"][data-plugin="{pid}"]', timeout=25000)
 
@@ -125,23 +122,23 @@ def create_failed_job(paths, base, token):
 def waffle(page, suffix):
     """Re-run the five interaction captures on the already-themed page."""
     out = {}
-    # 1 plugins: two cards same row
+    # 1 plugins: two compact rows
     open_page(page, "plugins")
-    page.wait_for_selector(".plugin-card-a", timeout=20000)
+    page.wait_for_selector(".plugin-row", timeout=20000)
     page.wait_for_timeout(600)
-    cards = page.evaluate("""(() => [...document.querySelectorAll('.plugin-card-a')].slice(0, 4).map((c) => {
+    cards = page.evaluate("""(() => [...document.querySelectorAll('.plugin-row')].slice(0, 4).map((c) => {
       const r = c.getBoundingClientRect();
-      return { name: (c.querySelector('.plugin-card-name')?.textContent || c.innerText.split('\\n')[0] || '').trim(),
+      return { name: (c.querySelector('.plugin-name')?.textContent || c.innerText.split('\\n')[0] || '').trim(),
         x: r.x, y: r.y, w: r.width, h: r.height };
     }))()""")
-    same_row = len(cards) >= 2 and abs(cards[0]["y"] - cards[1]["y"]) <= 3 and cards[1]["x"] > cards[0]["x"]
+    stacked = len(cards) >= 2 and abs(cards[0]["x"] - cards[1]["x"]) <= 3 and cards[1]["y"] >= cards[0]["y"] + cards[0]["h"] - 1
     page.screenshot(path=str(OUT / f"plugins-page{suffix}.png"))
     if len(cards) >= 2:
         union = {"x": min(cards[0]["x"], cards[1]["x"]), "y": min(cards[0]["y"], cards[1]["y"]),
                  "w": max(cards[0]["x"] + cards[0]["w"], cards[1]["x"] + cards[1]["w"]) - min(cards[0]["x"], cards[1]["x"]),
-                 "h": max(cards[0]["h"], cards[1]["h"])}
-        clip_shot(page, union, f"plugins-two-cards{suffix}.png")
-    out["plugins"] = {"cards": cards, "sameRowTwoColumns": bool(same_row), "count": len(cards)}
+                 "h": cards[1]["y"] + cards[1]["h"] - cards[0]["y"]}
+        clip_shot(page, union, f"plugins-two-rows{suffix}.png")
+    out["plugins"] = {"cards": cards, "pass": bool(stacked), "count": len(cards)}
 
     # 2 roles cooldown
     open_page(page, "roles")
@@ -424,8 +421,8 @@ def main():
         watchdog.cancel()
     (EVID / "final-samples.json").write_text(json.dumps(RESULT, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({"json": str(EVID / "final-samples.json"),
-                      "light": {k: v.get("pass", v.get("sameRowTwoColumns")) for k, v in RESULT.get("categories", {}).get("light", {}).items()},
-                      "dark": {k: v.get("pass", v.get("sameRowTwoColumns")) for k, v in RESULT.get("categories", {}).get("dark", {}).items()},
+                      "light": {k: v.get("pass") for k, v in RESULT.get("categories", {}).get("light", {}).items()},
+                      "dark": {k: v.get("pass") for k, v in RESULT.get("categories", {}).get("dark", {}).items()},
                       "failedJob": RESULT.get("failedJob")}, ensure_ascii=False))
     return 0
 

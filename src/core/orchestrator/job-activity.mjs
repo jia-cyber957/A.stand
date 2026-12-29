@@ -1,6 +1,5 @@
 import { mountedEngine } from "../../engines/gateway/mount.mjs";
-import fs from "node:fs";
-import path from "node:path";
+import { appendJobLog, jobLogPath, readJobText } from "../store/job-files.mjs";
 import { sanitizeHandoffText } from "../gatekeeper.mjs";
 
 export const RECOVER_ACTION_TEXT_MAX = 240;
@@ -188,7 +187,7 @@ export function createJobActivityMethods(ops) {
       const stamp = String(ts || "").includes("T") ? String(ts).slice(11, 19) : new Date().toISOString().slice(11, 19);
       const line = `[${stamp}] [${entry.type}] ${entry.summary}\n`;
       try {
-        fs.appendFileSync(job.logPath, line, "utf8");
+        appendJobLog(job.logPath, line);
       } catch {}
     },
 
@@ -243,8 +242,9 @@ export function createJobActivityMethods(ops) {
 
     readLegacyLog(jobId) {
       try {
-        const logPath = path.join(this.store.dataDir, "jobs", `${jobId}.log`);
-        const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/);
+        const log = readJobText(jobLogPath(this.store, jobId));
+        if (!log) return null;
+        const lines = log.split(/\r?\n/);
         const started = /\b(?:Job|Review)\s+\S+\s+started\s+\((oracle|hephaestus):([^,)]+)/.exec(lines[0]);
         return { role: started?.[1] || "", slot: started?.[2]?.trim() || "default", activities: parseLegacyLog(lines) };
       } catch {

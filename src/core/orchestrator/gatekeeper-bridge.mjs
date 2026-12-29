@@ -10,7 +10,7 @@ import {
   triageStallWithGatekeeper,
 } from "../gatekeeper.mjs";
 import { lastMeaningfulAction } from "./job-activity.mjs";
-import { safeReadCheckpoint } from "./job-persistence.mjs";
+import { safeReadCheckpoint } from "../store/job-files.mjs";
 
 const GATEKEEPER_MAX_DEFERRALS = 3;
 export const GATEKEEPER_VERDICT_GRACE_MS = 30_000;

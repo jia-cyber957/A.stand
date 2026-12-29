@@ -2,7 +2,6 @@ import { manifestRequiresSpecial, permissionDelta, permissionFingerprint, public
 import { activatePluginPackage, isLocalPluginPath, stagePluginPackage } from "./storage.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import path from "node:path";
 
 /**
  * Preview / install pipeline of the plugin registry.
@@ -17,65 +16,38 @@ export const MAX_PLUGINS = 32;
 export const MAX_PREVIEWS = 4;
 export const PREVIEW_TTL = 5 * 60_000;
 
-export async function inspectSource(registry, source) {
-  const bundle = await registry.readPackage(source);
-  let bound = null;
-  try {
-    if ((await fs.lstat(source)).isDirectory()) {
-      const real = await fs.realpath(source);
-      if (!isLocalPluginPath(real)) throw new Error("Choose a local plugin folder");
-      bound = real;
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  return { bundle, sourcePath: bound };
-}
-
 export function preview(registry, input) {
   return registry.serial(async () => {
-    let source;
-    let sourcePath = null;
-    let targetId = null;
-    let isUpdate = false;
-    let current = null;
-    if (typeof input === "string" && input) {
-      const inspected = await inspectSource(registry, path.resolve(input));
-      source = path.resolve(input);
-      sourcePath = inspected.sourcePath;
-      if (registry.entries.has(inspected.bundle.manifest.id)) throw new Error("Plugin is already installed");
-    } else if (input && typeof input === "object" && typeof input.pluginId === "string") {
-      current = registry.require(input.pluginId);
-      if (!current.sourcePath) {
-        throw new Error("Plugin source is not bound to a directory. Import a package again to update it.");
-      }
-      source = current.sourcePath;
-      sourcePath = current.sourcePath;
-      targetId = current.manifest.id;
-      isUpdate = true;
-    } else {
-      throw new Error("Choose an absolute plugin folder or ZIP path");
+    const current = typeof input?.pluginId === "string" ? registry.require(input.pluginId) : null;
+    // A preinstalled signing plugin may predate explicit approval. Only approve its installed bytes.
+    const installedOnly = current && !current.sourcePath;
+    if (installedOnly && (current.specialApproved || !manifestRequiresSpecial(current.manifest))) {
+      throw new Error("Plugin source is not bound to a directory");
     }
-    const inspected = isUpdate ? await inspectSource(registry, source) : { bundle: await registry.readPackage(source) };
-    const bundle = inspected.bundle;
-    if (targetId && bundle.manifest.id !== targetId) {
-      throw new Error("Plugin source changed its plugin ID, review the source again");
-    }
-    const delta = current ? permissionDelta(current.manifest, bundle.manifest) : { addedDomains: [], addedPermissions: [] };
-    const requiresSpecialConfirmation = current
-      ? delta.addedDomains.length > 0 || delta.addedPermissions.length > 0
-      : manifestRequiresSpecial(bundle.manifest);
+    const source = installedOnly ? registry.paths.installed(current.manifest.id) : current ? current.sourcePath : input;
+    if (!isLocalPluginPath(source)) throw new Error("Choose an absolute plugin folder or ZIP path");
+    const bundle = await registry.readPackage(source);
+    const { id } = bundle.manifest;
+    if (installedOnly && current.digest !== bundle.digest) throw new Error("Plugin installation changed");
+    if (current && current.manifest.id !== id) throw new Error("Plugin source changed its plugin ID");
+    if (!current && registry.entries.has(id)) throw new Error("Plugin is already installed");
+    const sourcePath = (await fs.lstat(source)).isDirectory() ? await fs.realpath(source) : null;
+    if (sourcePath && !isLocalPluginPath(sourcePath)) throw new Error("Choose a local plugin folder");
+    const delta = current && permissionDelta(current.manifest, bundle.manifest);
+    const requiresSpecialConfirmation = (!current?.specialApproved && manifestRequiresSpecial(bundle.manifest)) ||
+      Boolean(delta && (delta.addedDomains.length || delta.addedPermissions.length));
     const now = Date.now();
     for (const [key, pending] of registry.previews) if (pending.expires <= now) registry.previews.delete(key);
     if (registry.previews.size >= MAX_PREVIEWS) registry.previews.delete(registry.previews.keys().next().value);
     const previewToken = randomUUID();
     registry.previews.set(previewToken, {
-      bundle, expires: now + PREVIEW_TTL, source, sourcePath, targetId, isUpdate, requiresSpecialConfirmation,
+      digest: bundle.digest, expires: now + PREVIEW_TTL, source, sourcePath, current, requiresSpecialConfirmation,
       permissions: permissionFingerprint(bundle.manifest),
     });
     return {
       previewToken, plugin: publicManifest(bundle.manifest), requiresSpecialConfirmation,
-      ...(isUpdate && { isUpdate: true, addedDomains: delta.addedDomains, addedPermissions: delta.addedPermissions }),
+      ...(installedOnly && { installedOnly: true }),
+      ...(current && { isUpdate: true, addedDomains: delta.addedDomains, addedPermissions: delta.addedPermissions }),
     };
   });
 }
@@ -110,44 +82,30 @@ export function install(registry, previewToken, confirmed, confirmedSpecial) {
     }
     // The confirmation is bound to the exact reviewed candidate: a source that changed after
     // preview (or a stale/forged preview token) can never be installed.
-    if (bundle.digest !== preview.bundle.digest ||
+    if (bundle.digest !== preview.digest ||
         permissionFingerprint(bundle.manifest) !== preview.permissions) {
       registry.previews.delete(previewToken);
       throw new Error("Plugin source changed since review, review the package again");
     }
-    const { manifest, digest } = bundle;
+    const { manifest } = bundle;
     let current = null;
-    if (preview.isUpdate) {
-      current = registry.require(preview.targetId);
-      if (current.manifest.id !== manifest.id) {
-        throw new Error("Plugin source changed its plugin ID, review the source again");
+    if (preview.current) {
+      current = registry.require(manifest.id);
+      if (current.digest !== preview.current.digest || current.sourcePath !== preview.current.sourcePath) {
+        registry.previews.delete(previewToken);
+        throw new Error("Plugin installation changed, sync again");
       }
     } else if (registry.entries.has(manifest.id)) {
       throw new Error("Plugin is already installed");
     }
     if (!current && registry.entries.size >= MAX_PLUGINS) throw new Error("Plugin limit reached");
-    const entry = current
-      ? { ...current, manifest, digest, ...(preview.sourcePath && { sourcePath: preview.sourcePath }),
-        ...(current.specialApproved === true || (confirmedSpecial === true && manifestRequiresSpecial(manifest))
-          ? { specialApproved: true } : {}) }
-      : { manifest, digest, enabled: false, ...(preview.sourcePath && { sourcePath: preview.sourcePath }),
-        ...(confirmedSpecial === true && manifestRequiresSpecial(manifest) ? { specialApproved: true } : {}) };
-    if (current) delete entry.pendingUpdate;
-    const next = new Map(registry.entries).set(manifest.id, entry);
-    const stage = await stagePluginPackage(registry.paths, bundle);
-    let activation;
-    try {
-      activation = await activatePluginPackage(registry.paths, manifest.id, stage);
-      await registry.persist(next);
-    } catch (error) {
-      if (activation) await activation.rollback();
-      else await fs.rm(stage, { recursive: true, force: true });
-      throw error;
-    }
-    await activation.commit();
-    if (current) {
-      await pruneCredentials(registry, manifest.id, manifest);
+    const entry = current || { enabled: false, ...(preview.sourcePath && { sourcePath: preview.sourcePath }) };
+    const specialApproved = confirmedSpecial === true && manifestRequiresSpecial(manifest);
+    if (current && !current.sourcePath) {
+      await registry.persist(new Map(registry.entries).set(manifest.id, { ...current, specialApproved }));
       await registry.invalidateQuota(manifest.id);
+    } else {
+      await applyCandidate(registry, specialApproved ? { ...entry, specialApproved } : entry, bundle);
     }
     registry.previews.delete(previewToken);
     registry.scheduleSourceScan();
@@ -156,12 +114,14 @@ export function install(registry, previewToken, confirmed, confirmedSpecial) {
 }
 
 export async function applyCandidate(registry, entry, bundle) {
+  const installed = registry.entries.has(bundle.manifest.id);
   const nextEntry = { ...entry, manifest: bundle.manifest, digest: bundle.digest };
   delete nextEntry.pendingUpdate;
-  const next = new Map(registry.entries).set(entry.manifest.id, nextEntry);
+  const next = new Map(registry.entries).set(bundle.manifest.id, nextEntry);
   const stage = await stagePluginPackage(registry.paths, bundle);
   let activation;
   try {
+    if (installed) await registry.cancel(bundle.manifest.id);
     activation = await activatePluginPackage(registry.paths, bundle.manifest.id, stage);
     await registry.persist(next);
   } catch (error) {
@@ -170,7 +130,9 @@ export async function applyCandidate(registry, entry, bundle) {
     throw error;
   }
   await activation.commit();
-  await pruneCredentials(registry, bundle.manifest.id, bundle.manifest);
-  await registry.invalidateQuota(bundle.manifest.id);
+  if (installed) {
+    await pruneCredentials(registry, bundle.manifest.id, bundle.manifest);
+    await registry.invalidateQuota(bundle.manifest.id);
+  }
   return nextEntry;
 }

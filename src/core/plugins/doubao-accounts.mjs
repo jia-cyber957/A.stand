@@ -42,7 +42,7 @@ export class DoubaoAccounts {
       const custom = label && label !== "默认账号" && label !== id && !/^\d+$/.test(label) ? " · " + label : "";
       const identity = doubaoSlotIdentity(id, local.uid, profile.bindingEpoch);
       return { id, uid: local.uid, identity, option: "slot-" + identity,
-        label: "浏览器授权 · " + name + custom };
+        accountLabel: name + custom, label: "浏览器授权 · " + name + custom };
     }));
     // A second slot with the same UID must be reconciled before it can receive another balance.
     return rows.filter(row => row && rows.filter(other => other?.uid === row.uid).length === 1);
@@ -81,7 +81,7 @@ export class DoubaoAccounts {
     return "";
   }
 
-  async publicState(result) {
+  async publicState(result, management = false) {
     const profiles = await this.profiles();
     const records = await this.records(profiles);
     const valid = new Map(records.map(record => [record.scope, record]));
@@ -90,7 +90,8 @@ export class DoubaoAccounts {
     return {
       snapshots,
       configured: records.length > 0,
-      authorizationOptions: profiles.map(({ option, label }) => ({ id: option, label })),
+      ...(management && { accountLabels: records.map(record => record.accountLabel) }),
+      authorizationOptions: profiles.map(({ option, label, accountLabel }) => ({ id: option, label: management ? accountLabel : label })),
       bindings: records.map(({ id, identity, scope }) =>
         ({ pluginId: ID, profileId: id, doubaoIdentity: identity, pluginAccountScope: scope })),
     };

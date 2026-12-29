@@ -270,7 +270,7 @@ export function createAccountSection(ctx, models) {
             ${!isDisplayPrimary ? `<span class="tag plain">${esc(L("备用", "Backup"))}</span>` : ""}
             <span class="spacer"></span>
             <span class="status-pill ${statusCls}"><span class="dot"></span>${esc(statusText)}</span>
-            ${status === "error" ? `<button class="btn xs" data-action="cd-refresh-models">${esc(L("重试检测", "Retry account check"))}</button>` : ""}
+            ${status === "error" ? `<button class="btn xs" data-action="cd-retry-account">${esc(L("重试检测", "Retry account check"))}</button>` : ""}
             ${showReloginBtn
               ? `<button class="btn xs primary" data-action="cli-login-start" data-engine="${esc(eid)}" data-profile="${esc(prof.id)}">${iconSvg("key")} ${esc(L("重新登录", "Sign in again"))}</button>`
               : showLoginBtn

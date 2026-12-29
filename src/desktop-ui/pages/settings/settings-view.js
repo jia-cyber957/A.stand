@@ -129,6 +129,7 @@ export function renderSettingsPage() {
           zero: "unlimited",
         })}
         ${boolSetting("autoFallbackOnLimit", "autoFallback", "autoFallbackDesc")}
+        ${boolSetting("memoryProtectionEnabled", "memoryProtection", "memoryProtectionDesc")}
       </div>
     </div>
 

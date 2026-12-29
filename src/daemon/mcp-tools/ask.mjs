@@ -8,7 +8,7 @@ import {
   effectiveAskWaitSec,
   resolveWakeMode,
   wakeReplyLine,
-} from "../../core/orchestrator/wake-mode.mjs";
+} from "../../core/upstream/index.mjs";
 
 const REVIEW_TARGETS = ["uncommittedChanges", "baseBranch", "commit", "custom"];
 

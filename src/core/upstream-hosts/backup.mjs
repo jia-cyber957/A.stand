@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { publishAtomicFile } from "../store/fs-utils.mjs";
 
 /**
  * Write-before-mutation safety net for the upstream-host adapter.
@@ -123,17 +124,9 @@ export function atomicWriteFileValidated(targetPath, content, validateFn, { mode
   const text = String(content ?? "");
   runValidation(validateFn, text, "content");
 
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, text, { encoding: "utf8", ...(mode ? { mode } : {}) });
+  publishAtomicFile(target, tmp => {
+    fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx", mode: mode ?? 0o600 });
     runValidation(validateFn, fs.readFileSync(tmp, "utf8"), "temporary file");
-    fs.renameSync(tmp, target);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {}
-    throw err;
-  }
+  });
   return target;
 }

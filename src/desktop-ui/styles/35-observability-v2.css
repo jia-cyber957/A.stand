@@ -175,6 +175,7 @@
 .obs-wm-dot.green { background: var(--green); }
 .obs-wm-dot.yellow { background: var(--amber); }
 .obs-wm-dot.red { background: var(--red); }
+.obs-wm-dot.off { background: var(--ink-3); }
 .obs-pool-quarantined { font-size: 10.5px; }
 
 .obs-flow-down { gap: 8px; }

@@ -30,15 +30,17 @@ const MAIN = "cli:codex:gpt-5-codex";
 import { mountId } from "../src/core/store/routing-policy.mjs";
 
 
-function scenario(t,{accounts=1,tier="T1",native,channel=true}={}) {
+function scenario(t,{accounts=1,tier="T1",native,channel=true,apiInQueue=false}={}) {
  const dir=tempData(t);
  const store=new RelayStore(dir);
  const id="custom-gateway-demo";
  assert.equal(store.settings.longRunCheckinMin,0);
  assert.equal(store.settings.silentCheckinMin,5);
  store.upsertModel({id,mode:"api",modelName:"safe-model",name:"Local test",providerId:"custom",baseUrl:"http://127.0.0.1:9/v1",apiKey:"fixture-KEY-never-print"});
+ // A designated D12 fallback is independent of an ordinary #77 queue entry.
+ const queue=apiInQueue?[MAIN,id]:[MAIN];
  store.updateTopSettings({enabled:true,
-    roles:{oracle:{queue:[MAIN,id],queueTiers:{[MAIN]:tier}},hephaestus:{queue:[MAIN,id],queueTiers:{[MAIN]:tier}}},
+    roles:{oracle:{queue,queueTiers:{[MAIN]:tier}},hephaestus:{queue,queueTiers:{[MAIN]:tier}}},
     ...(channel && {apiFallbacks:{T1:id,T2:id,T3:id}})});
  const ids=["default"];for(let i=1;i<accounts;i++) ids.push(store.addCliAccountProfile("codex","extra "+i).profile.id);
  const telemetry=new TelemetryLogger(dir);
@@ -106,6 +108,7 @@ for(const tier of ["T1","T2","T3"]) test(tier+" exhausted: selects only designat
  assert.deepEqual(x.calls,[{type:"api",model:x.id,sandbox:"workspace-write",site:x.dir}]);
  const detail=x.relay.getJobDetail(r.jobId).job;
  assert.match(detail.channelName,/保底/);assert.equal(detail.fallbackChain[0].tier,tier);
+ assert.equal(detail.fallbackChain[0].kind,"tier-api");
  assert(!JSON.stringify(detail).includes("fixture-KEY-never-print"));
  assert.equal(x.store.getRoleConfig("oracle").queue[0].id,MAIN);
  assert.equal((await x.ask({idempotencyKey:"single-use"})).jobId,r.jobId);
@@ -129,24 +132,51 @@ for(const status of [429,401,503])test("Structured HTTP "+status+" before first 
  assert.deepEqual(x.calls.map(c=>c.type),status===429?["native","api"]:["native"],r.text);
  if(status===429){assert.equal(r.status,"completed");assert.equal(x.calls[1].sandbox,"workspace-write");}
 });
+test("#77 and D12: an API in both slots uses its queue role for 401/503, its tier role for confirmed 429",async t=>{
+ for(const status of [401,503,429]){
+  const x=scenario(t,{apiInQueue:true,native:()=>{throw Object.assign(new Error("HTTP "+status),{status});}});
+  const r=await x.ask();
+  assert.equal(r.status,"completed",r.text);
+  assert.deepEqual(x.calls.map(c=>c.model),[MAIN,x.id]);
+  const chain=x.relay.getJobDetail(r.jobId).job.fallbackChain;
+  assert.deepEqual(chain.map(step=>step.kind),[status===429?"tier-api":"queue-failover"]);
+ }
+ const x=scenario(t,{apiInQueue:true,tier:"T4"});
+ x.cooldown(0);
+ const r=await x.ask();
+ assert.equal(r.status,"completed",r.text);
+ assert.deepEqual(x.calls.map(c=>c.model),[x.id]);
+ assert.deepEqual(x.relay.getJobDetail(r.jobId).job.fallbackChain,[],"ordinary admission does not consume a tier");
+});
 test("If activity/session or ambiguous turn: no second execution; even when all accounts exhausted",async t=>{
- for(const kind of ["activity","session","unconfirmed"]){
-  const x=scenario(t,{native:opts=>{
+ for(const kind of ["activity","session","unconfirmed","partial","started"]){
+  const x=scenario(t,{apiInQueue:true,accounts:kind==="partial"?2:1,native:opts=>{
     if(kind==="activity")opts.onActivity({type:"tool",summary:"possible edit"});
     if(kind==="session")opts.onSessionReady("bound");
-    throw Object.assign(new Error("HTTP 429 quota exhausted"),kind==="unconfirmed"?{}:{status:429});
+    const error=new Error("HTTP 429 quota exhausted");
+    if(kind!=="unconfirmed")error.status=429;
+    if(kind==="partial")error.partialText="already started";
+    if(kind==="started")error.turnStarted=true;
+    throw error;
   }});
   const r=await x.ask({role:"hephaestus"});
   assert.equal(r.status,"failed");assert.deepEqual(x.calls.map(c=>c.type),["native"]);
   assert.match(r.text,/API_FALLBACK_NOT_REPLAYED/);
  }
 });
+test("Ordinary queue retry also stops on partial output or ambiguous limits without any tier",async t=>{
+ for(const error of [Object.assign(new Error("HTTP 503"),{partialText:"already started"}), new Error("HTTP 429 quota exhausted")]){
+  const x=scenario(t,{channel:false,apiInQueue:true,native:()=>{throw error;}});
+  assert.equal((await x.ask()).status,"failed");
+  assert.deepEqual(x.calls.map(c=>c.model),[MAIN]);
+ }
+});
 test("Refused attempt sees a changed tier or note: no late fallback",async t=>{
- const x=scenario(t,{native:()=>{x.store.updateTopSettings({temporaryNote:"changed"});throw Object.assign(new Error("HTTP 429"),{status:429});}});
+ const x=scenario(t,{apiInQueue:true,native:()=>{x.store.updateTopSettings({temporaryNote:"changed"});throw Object.assign(new Error("HTTP 429"),{status:429});}});
  assert.equal((await x.ask()).status,"failed");assert.equal(x.calls.length,1);
 });
 test("Authenticated MCP native & forwarded review share stale strategy guard, not quota display deltas",{timeout:25000},async t=>{
- const {store,relay,telemetry,dir,calls,id}=scenario(t);
+ const {store,relay,telemetry,dir,calls,id}=scenario(t,{apiInQueue:true});
  const clientRegistry=new ClientRegistry(store,dir);
  const {token}=clientRegistry.create({label:"test"});
  const server=await createDaemonHttpServer({store,clientRegistry,telemetry,orchestrator:relay,port:0});
@@ -245,7 +275,7 @@ test("role-local account reservations, alias proof, exact projection, never sum 
   assert.deepEqual(accountCandidates(store,model,ids),["default",ids[2]]);
   const raw=ids.map((p,i)=>({provider:"codex",profileId:p,source:"official_api",region:"default",
     accountScope:"s"+i,chargeGroup:i===2?"idle":"same",accountVerified:true,
-    snapshot:{status:"ok",displayMode:"amount",windows:[{label:"credit",unit:i?"USD":"CNY",remaining:17+i}]}}));
+    snapshot:{status:"ok",displayMode:"value_only",windows:[{label:"credit",unit:i?"USD":"CNY",remaining:17+i}]}}));
   const q=unifiedQuotaItems(raw,[],store);
   ui.quotaItems=q;assert.deepEqual(trayQuotaItems(q),queueQuotaItems());
   assert.equal(queueQuotaItems().length,1);
@@ -284,7 +314,7 @@ test("MCode CN and Global are distinct runtime rows; only idle region can replac
   const quota=()=>trayQuotaItems(unifiedQuotaItems(["cn","en"].map(mcodeRegion=>({
     mcodeRegion,provider:"minimax",region:mcodeRegion==="cn"?"default":"en",preferred:mcodeRegion==="cn",
     profileId:"default",accountScope:mcodeRegion,source:"official_api",accountVerified:true,
-    snapshot:{status:"ok",displayMode:"amount",windows:[{label:"credit",unit:mcodeRegion==="cn"?"CNY":"USD",remaining:18}]}
+    snapshot:{status:"ok",displayMode:"value_only",windows:[{label:"credit",unit:mcodeRegion==="cn"?"CNY":"USD",remaining:18}]}
   })),[],store)).map(x=>x.mcodeRegion);
   assert.deepEqual(quota(),["cn","en"]);
   const cwd=path.join(dir,"second");fs.mkdirSync(cwd);

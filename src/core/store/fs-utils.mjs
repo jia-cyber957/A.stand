@@ -1,14 +1,35 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-export function atomicWriteJson(filePath, data, mode) {
+// Keep the stat of the exact file we publish. A post-rename stat could identify another writer's file.
+export function publishAtomicFile(filePath, writeTemp, { identify = false } = {}) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", {
-    encoding: "utf8",
-    ...(mode ? { mode } : {}),
-  });
-  fs.renameSync(tmp, filePath);
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  let created = false;
+  try {
+    writeTemp(tmp);
+    created = true;
+    const stat = identify ? fs.statSync(tmp) : undefined;
+    fs.renameSync(tmp, filePath);
+    return stat;
+  } catch (error) {
+    // Exclusive creation may have collided. Never remove the other writer's file.
+    if (created || error.code !== "EEXIST") {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+    throw error;
+  }
+}
+
+export function atomicWriteText(filePath, text, { mode, identify } = {}) {
+  return publishAtomicFile(filePath, (tmp) => {
+    fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx", ...(mode ? { mode } : {}) });
+  }, { identify });
+}
+
+export function atomicWriteJson(filePath, data, mode) {
+  return atomicWriteText(filePath, JSON.stringify(data, null, 2) + "\n", { mode });
 }
 
 export function isRunningStatusFile(filePath) {

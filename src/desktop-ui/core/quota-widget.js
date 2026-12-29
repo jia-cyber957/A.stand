@@ -2,20 +2,8 @@ import { esc, fmtCountdown, fmtPct } from "./formatting.js";
 import { isEn } from "./translations.js";
 import { state, ui } from "./ui-state.js";
 
-/**
- * #25 — the single quota micro-widget used by the four surfaces that show live quota:
- * sidebar footer, tray popover, provider cards/detail modal, and role queue rows /
- * "+ 添加备选" account group heads. Statistics pages (观测) deliberately never use it.
- *
- * Four honest shapes, driven by the daemon's `displayMode`:
- *   dual_ring   two percentage windows (outer = the longer window, inner = the shorter)
- *   single_ring one percentage window, or a credit balance that has a real total limit
- *   value_only  a bare balance / credits with no total limit — never a fake ring, never a box
- *   none        the vendor exposes no quota API — brand mark + green dot / bare initial
- *
- * A ring is only ever drawn from a real percentage (remainingPercent, usedPercent, or
- * remaining+limit). Anything else degrades to `value_only` / `none`.
- */
+// Four quota shapes across provider accounts, role rows and sidebar/tray marks.
+// Only real percentage windows get SVG arcs. A balance has no denominator.
 export const QUOTA_MODES = new Set(["dual_ring", "single_ring", "value_only", "none"]);
 
 const L = (zh, en) => (isEn() ? en : zh);
@@ -79,7 +67,7 @@ function windowMinutes(win) {
   return 0;
 }
 
-/** Longest window first, so dual_ring always puts the long cycle outside. */
+// The longer window is the lower arc.
 function percentWindows(snapshot) {
   return windowsOf(snapshot)
     .map((win) => ({ win, pct: windowPercent(win) }))
@@ -91,10 +79,7 @@ function balanceWindows(snapshot) {
   return windowsOf(snapshot).filter((win) => toNum(win.remaining) != null || toNum(win.used) != null);
 }
 
-/**
- * The daemon's `displayMode` is authoritative. Older payloads (and plugin snapshots that
- * never carry one) are derived from the windows, never upgraded beyond what the data proves.
- */
+// Older snapshots without displayMode derive it from the windows.
 export function resolveDisplayMode(snapshot) {
   const declared = String(snapshot?.displayMode || "").trim().toLowerCase();
   if (QUOTA_MODES.has(declared)) return declared;
@@ -136,19 +121,16 @@ function splitArcTrackAndFill(size, stroke, pct, cls, { startDeg, endDeg, sweep 
   return `<path class="qw-track" d="${d}" fill="none" stroke-width="${stroke}" stroke-linecap="round" />${fill}`;
 }
 
-function ringArc(size, stroke, pct, cls, { startDeg = -90, span = 360 } = {}) {
+function ringArc(size, stroke, pct, cls) {
   const clamped = Math.max(0, Math.min(100, pct));
   if (clamped <= 0.2) return "";
   const r = (size - stroke) / 2;
   const circumference = 2 * Math.PI * r;
-  const spanLen = (circumference * span) / 360;
-  // Leave a hairline gap at each segment end so the two halves of a dual ring never fuse.
-  const gap = Math.min(2, spanLen * 0.04);
-  const dash = Math.max(0, (spanLen - gap) * (clamped / 100));
+  const dash = circumference * clamped / 100;
   const center = size / 2;
   return `<circle class="qw-arc ${cls}" cx="${center}" cy="${center}" r="${r}" fill="none" stroke-width="${stroke}"
       stroke-linecap="round" stroke-dasharray="${dash.toFixed(2)} ${circumference.toFixed(2)}"
-      transform="rotate(${startDeg} ${center} ${center})" />`;
+      transform="rotate(-90 ${center} ${center})" />`;
 }
 
 function ringsSvg(mode, snapshot, size) {
@@ -160,18 +142,16 @@ function ringsSvg(mode, snapshot, size) {
   const inner = pct[1];
   const stroke = size >= 40 ? 4 : 3;
   if (mode === "dual_ring" && inner) {
-    // Official Codex dual-arc geometry:
-    // - TOP arc = shorter window (5h), left (-156°) -> clockwise -> right (-24°): shrinks right-to-left.
-    // - BOTTOM arc = longer window (weekly), left (+156°) -> counter-clockwise -> right (+24°): shrinks right-to-left.
-    // - Separate top & bottom tracks leave crisp ~48° open gaps on both left and right sides.
+    // Top = shorter window (5h), bottom = longer (weekly). Both deplete right to left.
     return `<svg class="qw-rings" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" aria-hidden="true">
       ${splitArcTrackAndFill(size, stroke, inner.pct, tone(inner.pct), { startDeg: -156, endDeg: -24, sweep: 1 })}
       ${splitArcTrackAndFill(size, stroke, outer.pct, tone(outer.pct), { startDeg: 156, endDeg: 24, sweep: 0 })}
     </svg>`;
   }
-  const single = outer ? outer.pct : 0;
+  if (!outer) return "";
+  const single = outer.pct;
   return `<svg class="qw-rings" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" aria-hidden="true">
-    ${ringTrack(size, stroke)}${ringArc(size, stroke, single, tone(single))}
+    ${ringTrack(size, stroke)}${ringArc(size, stroke, single, single <= 15 ? "danger" : tone(single))}
   </svg>`;
 }
 
@@ -214,11 +194,7 @@ function compactNumber(n) {
 
 const CURRENCY_SYMBOL = { CNY: "¥", USD: "$", EUR: "€", JPY: "¥", GBP: "£" };
 
-/**
- * #48 inline anti-overflow contract: the inline slot may only ever show a ring or a
- * <=8-char compact number (`86%`, `6.2k`, `¥42.8`). Multi-period credit/expiry detail
- * lives exclusively in the global Portal payload, never inline.
- */
+// Queue marks stay within eight characters. Expiry details belong in the portal.
 export function compactQuotaInlineText(snapshot) {
   const win = balanceWindows(snapshot)[0];
   const numeric = win ? (toNum(win.remaining) ?? toNum(win.used)) : null;
@@ -267,6 +243,7 @@ function friendlyWindowLabel(win) {
   const mins = windowMinutes(win);
   if (mins === 300 || /^5\s*h$/i.test(raw)) return L("5 小时", "5h");
   if (mins === 10080 || /^(7\s*d|168\s*h|weekly)$/i.test(raw)) return L("每周", "Weekly");
+  if (/^balance$/i.test(raw)) return L("可用余额", "Balance");
   if (/^plan credits$/i.test(raw)) return L("套餐积分", "Plan credits");
   if (/^add-on credits$/i.test(raw)) return L("加量包积分", "Add-on credits");
   if (/^team credits$/i.test(raw)) return L("团队积分", "Team credits");
@@ -341,6 +318,7 @@ function cardItemRows(item, multi) {
         const lim = toNum(win.limit);
         const metric = lim === 0 && used != null
           ? `${item.plan ? `${item.plan} · ` : ""}${number(used, 2)} / ${number(lim, 2)}`
+          : rem != null && idx === 0 && /^[€¥£$]/.test(item.valueText || "") ? balanceValue(item)
           : rem != null ? formatAmountDisplay(rem, win.unit)
           : balanceValue(item);
         const name = prefix || friendlyWindowLabel(win);
@@ -355,11 +333,7 @@ function cardItemRows(item, multi) {
   return rows;
 }
 
-/**
- * #48 — full detail rows for the global Portal (`#astand-tooltip-portal`), returned as
- * bare rows (no local `.qw-tip` bubble). The Portal owns positioning/clamping; this
- * payload is the only place multi-period expiry / reset / per-account detail may appear.
- */
+// Status notes for the global tooltip portal.
 function evidenceRows(item) {
   const notes = [];
   const stale = item?.stale;
@@ -390,7 +364,8 @@ export function quotaTipPayloadHtml(mode, snapshot, opts = {}) {
     const expiryRow = expiry
       ? `<span class="qw-tip-row"><span class="qw-tip-name">${esc(L("到期", "Expiry"))}</span><span class="qw-tip-sep">·</span><span class="qw-tip-val">${esc(expiry.replace(/^到期\s*/, ""))}</span></span>`
       : "";
-    return `${ordered.map(({ win, pct }) => tooltipRow(win, pct)).join("")}${amounts.map(win => tooltipRow(win, null)).join("")}${expiryRow}${evidenceRows(snapshot)}`;
+    const header = tipHeader ? `<span class="qw-tip-head">${esc(tipHeader)}</span>` : "";
+    return `${header}${ordered.map(({ win, pct }) => tooltipRow(win, pct)).join("")}${amounts.map(win => tooltipRow(win, null)).join("")}${expiryRow}${evidenceRows(snapshot)}`;
   }
   const list = Array.isArray(items) && items.length ? items : snapshot ? [snapshot] : [];
   const multi = list.length > 1;
@@ -411,13 +386,7 @@ export function quotaInitial(label) {
   return /[\p{L}\p{N}]/u.test(first) ? first.toUpperCase() : first;
 }
 
-/**
- * #29 — account circles speak one language site-wide: 主 / 备1 / 备2 …
- *
- * The backend may already expose a role label (e.g. `accountLabel: "主"`); when it only exposes
- * an identity (email / user-entered nickname) we fall back to the profile's order in the CLI
- * account list: index 0 is 主, index n is 备n. The legacy `默` / `#` initials are never rendered.
- */
+// Prefer a supplied role label. Otherwise use the CLI profile order.
 const ROLE_LABEL_RE = /^(主|主账号|main|primary)(?:\s*account)?$/i;
 const BACKUP_LABEL_RE = /^(?:备(?:用)?|backup|secondary)\s*(\d+)(?:\s*账号|\s*account)?$/i;
 
@@ -460,14 +429,7 @@ export function accountSlotLabel(engineId, profileId) {
 
 const LEGACY_GROUP_LABEL_RE = /^(?:默(?:认|认账号)?|#.*|default(?:\s*account)?)$/i;
 
-/**
- * Group-head wording for one account segment (`+ 添加备选` right pane).
- *
- * The shared slot order speaks first (主 / 备1 / 备2) and is the answer whenever the profile list
- * is known, so a head never shows an account name; the legacy `默` / `#` / bare-number glyphs are
- * replaced by a neutral 账号 only when the slot cannot be resolved (stale cache), and a real name
- * is the last-resort label so an unknowable segment is never rendered blank.
- */
+// Group heads prefer slot order, never a legacy placeholder.
 export function accountGroupLabel(engineId, profileId, profile = {}) {
   const slot = accountSlotLabel(engineId, profileId);
   if (slot) return slot;
@@ -495,42 +457,42 @@ export function accountRoleText(snapshot, label) {
   return initial === "默" || initial === "#" ? "主" : initial;
 }
 
-/**
- * @param {object} snapshot  a `/api/quotas` item or a raw snapshot (`windows`, `displayMode`)
- * @param {object} options
- *   variant  "mark" (sidebar / tray / queue row: brand icon inside) or
- *            "account" (provider card / detail modal / group head: account initial inside)
- *   icon     brand SVG markup for the `mark` variant
- *   label    account label used for the initial and the tooltip
- *   size     circle diameter in px (default 28)
- */
-export function renderQuotaWidget(snapshot, { variant = "mark", icon = "", label = "", size = 28, initial = "", cardMode = false, items = null, tipHeader = "", tipNote = "" } = {}) {
+function cardBalance(snapshot, note) {
+  const win = balanceWindows(snapshot)[0];
+  const amount = toNum(win?.remaining);
+  const value = amount != null && /^credits?$/i.test(win.unit)
+    ? formatAmountDisplay(amount, win.unit) : balanceValue(snapshot);
+  const batch = snapshot.expiryBatches?.[0];
+  const expiry = quotaExpiryText({ expiresAt: batch?.expiresAt || snapshot.expiresAt });
+  const date = expiry.match(/^\d{4}-(\d\d)-(\d\d)$/);
+  if (date) {
+    const when = `${date[1]}/${date[2]}`;
+    const part = number(toNum(batch?.amount));
+    note = L(`${when} 到期 ${part}`, `${when} expires ${part}`).trim();
+  }
+  return `<span class="qw-balance">${esc(value)}</span>${note ? `<span class="qw-balance-note${date ? " exp" : ""}">${esc(note)}</span>` : ""}`;
+}
+
+export function renderQuotaWidget(snapshot, options = {}) {
+  const { variant = "mark", icon = "", label = "", size = 28, initial = "", cardMode, balanceNote } = options;
   const mode = resolveDisplayMode(snapshot);
-  const allItems = Array.isArray(items) && items.length ? items : snapshot ? [snapshot] : [];
-  const isRing = mode === "dual_ring" || mode === "single_ring";
-  // On provider cards, a single overall credit/balance pool (`value_only`) renders as one
-  // complete single circle (never dumping multiline balance/expiry text onto the card).
-  const isCardBalanceRing = cardMode && mode === "value_only";
-  // `initial` lets a caller drop the 主/备n role word for a lone no-quota account: the circle
-  // then speaks the brand initial (prototype providers: Amp "A", Kimi "K") instead of 主.
-  const inner = variant === "account"
-    ? `<span class="qw-initial">${esc(initial ? quotaInitial(initial) : accountRoleText(snapshot, label))}</span>`
-    : (icon || `<span class="qw-initial">${esc(quotaInitial(label))}</span>`);
   const px = Math.max(16, Math.min(64, Math.round(Number(size) || 28)));
-  // A balance has no denominator: draw only the neutral track, never a green 100% arc.
-  // #42a — `none` / `value_only` never draw a ring and never a green "healthy" dot outside
-  // provider card mode; cardMode renders value_only as one complete single ring + hover tooltip.
-  const circle = isRing || isCardBalanceRing
-    ? `<span class="qw-circle">${ringsSvg(mode, isCardBalanceRing ? null : snapshot, px)}<span class="qw-core">${inner}</span></span>`
-    : `<span class="qw-circle plain"><span class="qw-core">${inner}</span></span>`;
-  // Inline slot (#48): only a <=8-char compact number — never expiry/multi-period detail.
-  // cardMode omits it entirely (details live in the Portal payload).
-  const value = !cardMode && mode === "value_only"
-    ? `<span class="qw-value">${esc(compactQuotaInlineText(snapshot) || "—")}</span>`
-    : "";
-  const payload = quotaTipPayloadHtml(mode, snapshot, { cardMode, items: allItems, tipHeader, tipNote });
-  const effectiveMode = isCardBalanceRing ? "single_ring" : mode;
+  let content;
+  if (cardMode && mode === "value_only") {
+    // Detail rows already list the balances below the profile. Keep their slot label and hover.
+    content = options.items && label && balanceNote === undefined
+      ? `<span class="qw-core">${esc(accountRoleText(snapshot, label))}</span>`
+      : cardBalance(snapshot, balanceNote);
+  } else {
+    const inner = variant === "account"
+      ? `<span class="qw-initial">${esc(initial ? quotaInitial(initial) : accountRoleText(snapshot, label))}</span>`
+      : (icon || `<span class="qw-initial">${esc(quotaInitial(label))}</span>`);
+    const rings = mode === "single_ring" || mode === "dual_ring" ? ringsSvg(mode, snapshot, px) : "";
+    content = `<span class="qw-circle${rings ? "" : " plain"}">${rings}<span class="qw-core">${inner}</span></span>`;
+    if (mode === "value_only") content += `<span class="qw-value">${esc(compactQuotaInlineText(snapshot) || "—")}</span>`;
+  }
+  const payload = quotaTipPayloadHtml(mode, snapshot, options);
   const tipAttrs = payload ? ` data-qw-tip="1"` : "";
   const tipTpl = payload ? `<template class="qw-tip-payload">${payload}</template>` : "";
-  return `<span class="qw qw-${effectiveMode} qw-${variant}${payload ? " qw-has-portal-tip" : ""}" data-qw-mode="${mode}"${tipAttrs} style="--qw-size:${px}px">${circle}${value}${tipTpl}</span>`;
+  return `<span class="qw qw-${mode} qw-${variant}${payload ? " qw-has-portal-tip" : ""}" data-qw-mode="${mode}"${tipAttrs} style="--qw-size:${px}px">${content}${tipTpl}</span>`;
 }

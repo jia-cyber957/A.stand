@@ -1,0 +1,15 @@
+{
+  "apiVersion": 1,
+  "id": "minimax-credits",
+  "name": "MiniMax Credits",
+  "version": "1.0.0",
+  "author": "A.stand contributors (adapted from dsh-connect-minimaxcode)",
+  "license": "MIT",
+  "entry": "index.mjs",
+  "allowedDomains": ["agent.minimax.cn", "agent.minimax.io"],
+  "credentials": [
+    { "id": "cn_token", "label": "MiniMax CN mcode OAuth token (host profile)", "domains": ["agent.minimax.cn"], "internal": true },
+    { "id": "en_token", "label": "MiniMax Global mcode OAuth token (host profile)", "domains": ["agent.minimax.io"], "internal": true }
+  ],
+  "quotaBinding": { "engineId": "minimax", "region": "default", "credentialSlot": "cn_token" }
+}

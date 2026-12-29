@@ -1,19 +1,21 @@
 import { probeOfficialAccount } from "../cli-profiles/probes/official-state.mjs";
-import { execFile } from "node:child_process";
+import { createCliModelProbe, modelProbeState } from "./cli-model-probes.mjs";
+import { CLI_DEFAULT_MODELS_MAP } from "../constants.mjs";
+import { getCliManifest } from "../cli-catalog/manifest.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findExtensibleCliDef } from "../cli-registry.mjs";
+import { executionCapabilities } from "../downstream/execution.mjs";
 import {
   clearCliAccountCache,
   getCachedCliAccountInfo,
   hydrateCliModelsFromCache,
-  parseJunieListModels,
   probeCliAccountInfo,
   readCliModelCacheAccountKey,
   resolveProfileDir,
+  supportsMultiAccountIsolation,
   saveCliModelsCache,
-  withoutLegacyDefaultModels,
 } from "../cli-profiles.mjs";
 export { hydrateCliModelsFromCache, saveCliModelsCache };
 import { withAccountMeta } from "../cli-profiles/account-fields.mjs";
@@ -23,59 +25,17 @@ import { probeDshAccount } from "../cli-profiles/probes/dsh.mjs";
 import { probeOpencodeConfig } from "../cli-profiles/probes/opencode.mjs";
 import { hasQoderLocalAuth } from "../cli-profiles/probes/qoder.mjs";
 import { hasAccountProbe } from "../cli-profiles/probes.mjs";
-import { resolveCliPresetBinary } from "../paths.mjs";
+import { detectEngines, resolveCliPresetBinary } from "../paths.mjs";
 import { UniversalAcpEngine } from "../../engines/universal-acp.mjs";
 import { UniversalHeadlessEngine } from "../../engines/universal-headless.mjs";
 import { safeKill } from "../../engines/base.mjs";
-import { hasProcessLeases, ProcessBudgetError, processBudget } from "../../engines/acp-base/pool.mjs";
+import { hasProcessLeases, ProcessBudgetError } from "../../engines/acp-base/pool.mjs";
 import { cachedProbeAccount, cachedProbeVersions, saveProbeAccount } from "./cli-probe-cache.mjs";
 import {
   accountScopeKey,
   createAccountRotationProxy,
   enabledProfileIds,
 } from "./cli-account-rotation.mjs";
-
-const JUNIE_MODEL_CACHE_TTL_MS = 10 * 60_000;
-const MODEL_PROBE_BACKOFF_MS = [5, 15, 30].map((minutes) => minutes * 60_000);
-const MODEL_PROBE_MAX_CONCURRENCY = 2;
-let junieModelDiscoveryCache = { ts: 0, models: [] };
-const modelProbeStates = new WeakMap();
-const modelProbeQueues = new WeakMap();
-
-function modelProbeState(owner) {
-  if (!modelProbeStates.has(owner)) modelProbeStates.set(owner, new Map());
-  return modelProbeStates.get(owner);
-}
-
-function enqueueModelProbe(owner, run) {
-  let q = modelProbeQueues.get(owner);
-  if (!q) {
-    q = { running: 0, pending: [] };
-    modelProbeQueues.set(owner, q);
-  }
-  return new Promise((resolve, reject) => {
-    const drain = () => {
-      while (q.running < MODEL_PROBE_MAX_CONCURRENCY && q.pending.length > 0) {
-        const next = q.pending.shift();
-        q.running += 1;
-        Promise.resolve()
-          .then(next.run)
-          .then(next.resolve, next.reject)
-          .finally(() => {
-            q.running = Math.max(0, q.running - 1);
-            drain();
-          });
-      }
-    };
-    q.pending.push({ run, resolve, reject });
-    // Defer off the active /api/state microtask so spawning heavy ACP CLIs never freezes the HTTP response.
-    setImmediate(drain);
-  });
-}
-
-// Pool A #53: no synthetic default ACP model. Discovery failure leaves the
-// catalog empty (尚未选择模型) instead of fabricating `cli:<id>:default`.
-// (withoutLegacyDefaultModels lives in cli-profiles.mjs, shared with the cache.)
 
 // orchestrator -> Map(engineId -> { sig, base, proxy }). Kept off the orchestrator instance so the
 // rotation layer needs no constructor change.
@@ -139,47 +99,6 @@ export function buildDoubaoVaultGuards(orchestrator, engineId = "doubao") {
   };
 }
 
-/** Run `junie list-models` (fixed argv, no shell interpolation) and return its raw output. */
-function runJunieModelList(bin, timeoutMs = 6_000) {
-  return new Promise((resolve) => {
-    if (!bin?.command) return resolve("");
-    const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
-    const useShell = Boolean(bin.useShell) && process.platform === "win32";
-    const command = useShell ? process.env.ComSpec || "cmd.exe" : bin.command;
-    const args = ["list-models"];
-    const execArgs = useShell ? ["/d", "/s", "/c", `"${[quote(bin.command), ...args.map(quote)].join(" ")}"`] : args;
-    execFile(
-      command,
-      execArgs,
-      {
-        encoding: "utf8",
-        timeout: timeoutMs,
-        windowsHide: true,
-        maxBuffer: 1024 * 1024,
-        shell: false,
-        ...(useShell ? { windowsVerbatimArguments: true } : {}),
-      },
-      (err, stdout, stderr) => resolve(`${stdout || ""}\n${stderr || ""}`)
-    );
-  });
-}
-
-/**
- * Junie enumerates its real catalog before login, but ACP model discovery may fail or only expose
- * the pseudo-default. Fall back to the CLI's JSON catalog, cached briefly to keep the panel light.
- */
-async function discoverJunieModels(descriptor, force) {
-  const now = Date.now();
-  if (!force && junieModelDiscoveryCache.ts && now - junieModelDiscoveryCache.ts < JUNIE_MODEL_CACHE_TTL_MS) {
-    return junieModelDiscoveryCache.models;
-  }
-  const bin = resolveCliPresetBinary(descriptor || { command: "junie" });
-  if (!bin) return [];
-  const models = parseJunieListModels(await runJunieModelList(bin));
-  if (models.length) junieModelDiscoveryCache = { ts: Date.now(), models };
-  return models;
-}
-
 export function agyQuotaAvailable(orchestrator) {
   return orchestrator.quotaRegistry?.hasQuotaAccountEvidence("agy") === true;
 }
@@ -209,7 +128,9 @@ export function createCliEnginesMethods(ops) {
         const sig = JSON.stringify([def.command, def.args, def.protocol, def.readOnlyMode, def.writeMode]);
         const cached = this.extensibleEngines.get(engineId);
         if (!isolated && cached?.sig === sig) return accountRotationEngine(this, engineId, cached.engine);
-        const Engine = def.protocol === "headless" ? UniversalHeadlessEngine : UniversalAcpEngine;
+        const { protocol } = executionCapabilities(def);
+        const Engine = protocol === "headless" ? UniversalHeadlessEngine : protocol === "acp" ? UniversalAcpEngine : null;
+        if (!Engine) throw new Error(`Unsupported CLI protocol: ${protocol}`);
         const engine = new Engine(def, resolveCliPresetBinary);
         if (!isolated && cached) {
           if (hasProcessLeases(cached.engine) || cached.engine.connecting?.size || cached.engine.activeProcs?.size ||
@@ -269,103 +190,7 @@ export function createCliEnginesMethods(ops) {
         return buildDoubaoVaultGuards(this, engineId);
       },
 
-      // Dashboard model discovery must never block the panel. Cache hits are synchronous;
-      // misses probe in the background and emit a state refresh ONLY when the catalog actually changes.
-      startCliModelProbe(engineId, engine, force = false, signature = "", version = "") {
-        if (this.shuttingDown) return;
-        if (!force && ["yellow", "red"].includes(processBudget.watermarkGuard?.level?.())) return;
-        const base = engine.baseEngine || engine;
-        const accountKey = readCliModelCacheAccountKey(this.store?.dataDir, engineId, engine);
-        const states = modelProbeState(this);
-        let state = states.get(engineId);
-        const scopeChanged = Boolean(state && (state.base !== base || state.signature !== signature ||
-          state.accountKey !== accountKey));
-        if (!state || scopeChanged) {
-          state = { base, signature, accountKey, outcome: "", attempts: 0, nextProbeAt: 0 };
-          states.set(engineId, state);
-        }
-        const active = this.cliModelProbes.get(engineId);
-        if (active) {
-          if (state.active === active && (!force || state.forced)) return;
-          if (state.waiting === active) return;
-          state.waiting = active;
-          void active.then(() => {
-            if (states.get(engineId) !== state || this.shuttingDown) return;
-            state.waiting = null;
-            ops(this).startCliModelProbe(engineId, engine, true, signature, version);
-          });
-          return;
-        }
-        if (!force && Date.now() < state.nextProbeAt) return;
-        if (force) state.attempts = 0;
-
-        // Account switched on a shared engine: never keep the previous account's catalog alive
-        // while the fresh discovery runs. The base marker records which account the catalog is for.
-        if (base.__cliModelsCacheAccountKey !== undefined && base.__cliModelsCacheAccountKey !== accountKey) {
-          base.latestModels = [];
-          base.modelsFetchedAt = 0;
-          if (engineId === "junie") base.junieCatalog = [];
-        }
-        base.__cliModelsCacheAccountKey = accountKey;
-
-        // The ACP adapter replaces its catalog on success and returns the same array on failure.
-        // Seed its fallback so an initial failure and a successful default-only reply stay distinct.
-        const priorCatalog = base.junieCatalog || base.latestModels;
-        if (base.latestModels?.length) base.latestModels = withoutLegacyDefaultModels(base.latestModels);
-        const previous = base.latestModels;
-        const previousCount = base.accountModelCount || 0;
-        const modelIds = (models) => (models || []).map((m) => m?.id || "");
-        const prevSig = JSON.stringify(modelIds(priorCatalog));
-        const setOutcome = (outcome) => {
-          state.attempts = state.outcome === outcome ? state.attempts + 1 : 1;
-          state.outcome = outcome;
-          const delay = MODEL_PROBE_BACKOFF_MS[Math.min(state.attempts - 1, MODEL_PROBE_BACKOFF_MS.length - 1)];
-          state.nextProbeAt = outcome === "ready" ? Infinity : Date.now() + delay;
-        };
-        const probe = enqueueModelProbe(this, () => (this.shuttingDown ? null : engine.listModels(true)))
-          .then(async (models) => {
-            if (this.shuttingDown || states.get(engineId) !== state) return;
-            const succeeded = Array.isArray(models) && models !== previous;
-            let effective = withoutLegacyDefaultModels(Array.isArray(models) ? models : previous);
-            const concrete = effective.filter((model) => model && !model.isDefault).length;
-            setOutcome(succeeded ? (concrete ? "ready" : "empty") : "failed");
-            // Junie can list its full catalog with `junie list-models` even when logged out, while ACP
-            // discovery may yield only the default entry. Backfill from the CLI JSON in that case.
-            if (engineId === "junie") {
-              if (!concrete) {
-                const discovered = await discoverJunieModels(engine.descriptor, force || scopeChanged);
-                if (this.shuttingDown || states.get(engineId) !== state) return;
-                if (discovered.length) effective = discovered;
-              }
-              base.accountModelCount = succeeded ? concrete : 0;
-              base.junieCatalog = effective;
-            }
-            if (concrete > 0 || (engineId === "junie" && effective.some((m) => m && !m.isDefault))) {
-              saveCliModelsCache(this.store?.dataDir, engineId, version, effective, accountKey);
-            }
-            const currentKey = readCliModelCacheAccountKey(this.store?.dataDir, engineId, engine);
-            if (currentKey !== accountKey) {
-              // The account switched while discovery was in flight; drop the stale catalog and
-              // schedule a fresh probe for the new account instead of publishing it.
-              if (base.__cliModelsCacheAccountKey === accountKey) {
-                base.latestModels = [];
-                base.modelsFetchedAt = 0;
-                if (engineId === "junie") base.junieCatalog = [];
-              }
-              ops(this).startCliModelProbe(engineId, engine, true, signature, version);
-              return;
-            }
-            const nextSig = JSON.stringify(modelIds(effective));
-            if (nextSig !== prevSig || previousCount !== (base.accountModelCount || 0)) {
-              ops(this).emitStateChange("cli_models_ready", { engineId, count: effective.length });
-            }
-          })
-          .catch(() => setOutcome("failed"))
-          .finally(() => this.cliModelProbes.delete(engineId));
-        state.active = probe;
-        state.forced = force;
-        this.cliModelProbes.set(engineId, probe);
-      },
+      startCliModelProbe: createCliModelProbe(ops),
 
       startCliAccountProbe(engineId, info, profileId, profileDir, hints) {
         const key = accountScopeKey(engineId, profileId);
@@ -456,11 +281,34 @@ export function createCliEnginesMethods(ops) {
       },
     },
     public: {
+      async refreshCliModels(id) {
+        const { dataDir, settings } = this.store;
+        const custom = settings.customCliEngines || [];
+        const def = getCliManifest(id) || findExtensibleCliDef(id, custom);
+        if (!def) return { ok: false, status: "unknown_engine" };
+        if (Object.hasOwn(CLI_DEFAULT_MODELS_MAP, id)) return { ok: true, status: "builtin" };
+        if (def.protocol === "headless") return { ok: false, status: "unsupported" };
+        const info = detectEngines(false, dataDir, custom, { engineId: id, cacheOnly: true })[id];
+        if (!info?.installed || info.status === "node_too_old") return { ok: false, status: "unavailable" };
+        const engine = def.builtin && this.engines?.[id] || ops(this).getEngine(id);
+        const key = readCliModelCacheAccountKey(dataDir, id, engine);
+        if (key === "__pending__") return { ok: false, status: "busy" };
+        if (supportsMultiAccountIsolation(id)) {
+          const profile = key.split(":")[0] || "default";
+          if (!enabledProfileIds(this.store, id).includes(profile)) return { ok: false, status: "login_required" };
+          const account = ops(this).getCliAccountSnapshot(id, info, profile);
+          if (!account.loggedIn && !account.noAuthRequired) return { ok: false, status: "login_required" };
+        }
+        const cached = cachedProbeVersions(dataDir)[id];
+        const version = info.version || (cached?.binaryPath === info.binaryPath && cached?.version) || "";
+        hydrateCliModelsFromCache(dataDir, id, version, engine, key);
+        return ops(this).startCliModelProbe(id, engine, true, "manual", version, true);
+      },
       invalidateCliCaches(engineId = "") {
         clearCliAccountCache(engineId);
         const states = modelProbeState(this);
         if (engineId) states.delete(engineId);
-        else states.clear();
+        else for (const id of states.keys()) if (!this.cliModelProbes.has(id)) states.delete(id);
         for (const map of [this.cliAccountSnapshots, this.cliAccountProbes]) {
           for (const key of map.keys()) {
             if (!engineId || key.startsWith(`${engineId}::`)) map.delete(key);
@@ -468,7 +316,7 @@ export function createCliEnginesMethods(ops) {
         }
         const refreshEngine = (id, engine, probe) => {
           const base = engine?.baseEngine || engine;
-          if (!base) return;
+          if (!base || (!probe && this.cliModelProbes.has(id))) return;
           if (id === "junie") base.accountModelCount = 0;
           base.invalidateModelsCache?.();
           base.latestModels = [];

@@ -1,7 +1,6 @@
 /* ==========================================================================
-   #25 — Unified circular quota micro-widget (4 states, shared by 4 surfaces)
-   Circle-only visual language: never a box, never a fake ring. Emerald is the
-   single accent; amber/red only signal low quota. Statistics pages never use it.
+   #25 — Unified quota micro-widget (4 states, shared by 4 surfaces).
+   Only real percentages have rings. Balances and credits use bare values.
    ========================================================================== */
 
 .qw {
@@ -36,7 +35,7 @@
   background: var(--bg-elevated);
   color: var(--ink);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
@@ -69,6 +68,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
 }
 
 .qw-tip-name {
@@ -143,11 +143,7 @@
   height: 56%;
 }
 
-/* Account variants put a bare initial inside the circle, so a `none` / `value_only` widget must
-   still paint its own container — otherwise the provider card / detail modal / group head degrade
-   to a naked letter (prototype providers-v2.html draws `rounded-full border border-outline-variant`).
-   Mark variants keep border:0 + transparent background: their brand icon already reads as a
-   circle (#42a removed the `none`-mode green dot — no quota API must never look healthy). */
+/* Standby slots in the account detail / picker keep their neutral outline. */
 .qw-account .qw-circle.plain {
   border: 1px solid var(--border-strong);
   border-radius: var(--r-pill);
@@ -169,11 +165,18 @@
   white-space: nowrap;
 }
 
-/* #42a — no-quota-API widgets carry no green dot (no fake "healthy" signal); the plain
-   circle + icon/initial is the whole statement. Expiry copy (when the daemon sends it)
-   sits under the balance value at muted 10px so the number stays the loudest element. */
-/* #48: no inline expiry element exists anymore — expiry/multi-period detail lives only
-   in #astand-tooltip-portal. The inline value is a <=8-char compact number, truncated. */
+/* Balances have no denominator. Only provider cards show a short note inline. */
+.qw-balance { font: 650 13.5px/1.45 var(--mono); color: var(--ink); }
+.qw-balance-note { display: none; font-size: 11px; line-height: 1.45; color: var(--ink-3); }
+.qw-balance-note.exp { color: var(--amber); font-weight: 550; font-size: 10.5px; }
+.pv-account .qw-value_only {
+  flex-flow: row wrap; align-items: baseline; gap: 1px 6px; padding: 2px 0;
+}
+.pv-account .qw-balance-note { display: inline; max-width: 100%; }
+.qw-balance, .qw-balance-note { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-account .qw-balance { flex-shrink: 0; max-width: 100%; }
+.pv-account .qw-initial { font-size: 10.5px; font-weight: 650; }
+
 .qw-value {
   font-size: 10.5px;
   font-weight: 600;
@@ -188,61 +191,62 @@
 
 /* ---------- Sidebar footer: "队列实时额度" 4-up grid + pager ---------- */
 
-.sidebar-quota {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--bg-elevated);
+/* Local palette shared with the two queue marks. The rest of the shell keeps its tokens. */
+[data-pv-node="providers"], .sidebar-quota, .tray-quota-grid {
+  --bg-elevated: #fff;
+  --bg-subtle: #f1f5f9;
+  --bg-hover: #f8fafc;
+  --border: #e4e7ec;
+  --border-strong: #cbd5e1;
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --ink-3: #64748b;
+  --green-dark: #059669;
+  --amber: #f59e0b;
+  --red: #ef4444;
+}
+html[data-theme="dark"] :is([data-pv-node="providers"], .sidebar-quota, .tray-quota-grid) {
+  --bg-elevated: #171a21;
+  --bg-subtle: #1f242e;
+  --bg-hover: #242a36;
+  --border: #272d3a;
+  --border-strong: #394254;
+  --ink: #f3f4f6;
+  --ink-2: #a1a8b8;
+  --ink-3: #7c8598;
+  --green: #34d399;
+  --green-dark: #10b981;
+  --amber: #fbbf24;
+  --red: #f87171;
 }
 
+.sidebar-quota { display: flex; flex-direction: column; gap: 6px; padding: 0 2px 10px; }
 .sidebar-quota-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-2);
+  display: flex; align-items: center; gap: 5px; padding: 0 2px;
+  color: var(--ink-3); font-size: 11px; font-weight: 600;
 }
-
-.sidebar-quota-head .spacer {
-  flex: 1;
+.sidebar-quota-head .spacer { flex: 1; }
+.sidebar-quota-grid, .tray-quota-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
 }
-
-.sidebar-quota-grid {
-  display: grid;
-  /* minmax(0, 1fr) lets a long account name shrink its own track instead of pushing cell 4 out of the sidebar. */
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+.sidebar-quota-cell, .tray-quota-cell {
+  display: grid; place-items: center; min-width: 0; height: 52px; padding: 3px 2px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated);
+  transition: border-color .12s, background .12s;
 }
-
-.sidebar-quota-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  min-width: 0;
-  min-height: 48px;
-  padding: 4px 2px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: none;
-  /* The cell has no direct inline text (the .qw child resets its own line-height); this value
-     tells line-height based geometry probes the tile is one compact row, not a wrapped label. */
-  line-height: 23px;
+.sidebar-quota-cell:hover, .tray-quota-cell:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+:is(.sidebar-quota-grid, .tray-quota-grid) .qw-mark { gap: 3px; }
+:is(.sidebar-quota-grid, .tray-quota-grid) .qw-value {
+  font: 650 9.5px/1.2 var(--mono); color: var(--ink);
 }
-
-.sidebar-quota-cell:hover {
-  background: var(--bg-hover);
-}
-
-.sidebar-quota-name {
-  /* Prototype rule: icon + compact amount only. The full account name lives in title/aria-label,
-     so it can never widen the track or add a second text line. */
-  display: none;
+:is(.sidebar-quota-grid, .tray-quota-grid) .qw-value_only .qw-circle { width: 22px; height: 22px; }
+:is(.sidebar-quota-grid, .tray-quota-grid) .qw-core svg { width: 20px; height: 20px; }
+:is(.sidebar-quota-grid, .tray-quota-grid) .qw-value_only svg { width: 22px; height: 22px; }
+/* The prototype draws 2.6px strokes on a 3px inset, with a darker weekly arc. */
+:is(.pv-account, .sidebar-quota-grid, .tray-quota-grid) .qw-rings > * { stroke-width: 2.6; }
+:is(.pv-account, .sidebar-quota-grid, .tray-quota-grid) .qw-dual_ring path.qw-arc { stroke: var(--green); }
+:is(.pv-account, .sidebar-quota-grid, .tray-quota-grid) .qw-dual_ring path.qw-arc:last-child {
+  stroke: var(--green-dark);
 }
 
 .sidebar-quota-empty {
@@ -269,10 +273,9 @@
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
+  min-width: 0;
+  max-width: 100%;
   border-radius: var(--r-sm);
-  cursor: grab;
 }
 
 .pv-account.dragging {
@@ -304,43 +307,6 @@
   font-size: 12px;
   color: var(--ink-2);
 }
-
-/* #25 v2 — 3-in-1 provider cards (48px brand mark, circular account widgets, drag to reorder) */
-.pv-zone { margin-bottom: 16px; }
-.pv-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
-.pv-card {
-  display: flex; align-items: center; gap: 12px;
-  padding: 12px;
-  /* Theme tokens that actually exist: the legacy --line/--card names were undefined, which is
-     why the 3-in-1 cards had no visible border. */
-  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elevated);
-  transition: border-color .15s;
-}
-.pv-card:hover,
-.pv-card:focus-within {
-  position: relative;
-  z-index: 20;
-  border-color: var(--border-strong);
-}
-.pv-card.signed-out .pv-card-icon { opacity: .55; }
-.pv-card-icon { flex: 0 0 48px; height: 48px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.pv-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.pv-card-top {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0;
-  border: 0; padding: 0; background: transparent; color: var(--ink); cursor: pointer; text-align: left;
-}
-/* Only the brand name may truncate; the "N 个模型" count and the chevron never wrap or shrink. */
-.pv-card-name { flex: 0 1 auto; min-width: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pv-card-count { flex: 0 0 auto; white-space: nowrap; font-size: 12px; color: var(--ink-2); }
-/* #55 — compact quota-source badge (原生 / 插件 / 原生+插件); 11px token, never wraps. */
-.pv-source-badge { flex: 0 0 auto; white-space: nowrap; font-size: 11px; font-weight: 550; line-height: 1.4; padding: 1px 5px; border-radius: 4px; background: var(--bg-subtle); color: var(--ink-2); }
-.pv-card-top svg { color: var(--ink-3); flex: 0 0 auto; }
-/* The "未在队列" dot needs a token that exists in BOTH themes — the old `--line-strong` token
-   was never defined, so the grey state rendered as an invisible/transparent dot.
-   `--ink-3` is the muted ink of both the light (#71717a) and the dark (#8c95a6) theme and stays
-   clearly visible on the white / #1b1d21 card background; `--green` keeps the "队列在用" state. */
-.pv-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: 0 0 auto; }
-.pv-dot.on { background: var(--green); }
 
 /* API channel dialog note (DSH carrier) */
 .channel-note {

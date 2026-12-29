@@ -1,5 +1,5 @@
 import path from "node:path";
-import { unwrapNpmCmdShim } from "../../core/paths.mjs";
+export { launchForShell } from "../../core/downstream/execution.mjs";
 import { utf8EnvChecked } from "../base.mjs";
 
 export { markRateLimitError } from "../../core/error-classify.mjs";
@@ -28,23 +28,4 @@ export async function buildAcpEnv(engineId) {
 export function normalizeCwd(cwd) {
   const resolved = path.resolve(cwd || process.cwd());
   return { key: process.platform === "win32" ? resolved.toLowerCase() : resolved, resolved };
-}
-/**
- * Windows `.cmd`/`.bat` launchers normally need cmd.exe. A standard npm shim is unwrapped to a
- * direct `node <entry.js>` spawn instead (no cmd.exe layer, no quoting of `&`/spaces/CJK paths);
- * any non-standard wrapper keeps the cmd.exe path unchanged.
- */
-export function launchForShell(command, args, useShell) {
-  if (!useShell || process.platform !== "win32") return { command, args, windowsVerbatimArguments: false };
-  const direct = unwrapNpmCmdShim(command);
-  if (direct) {
-    return { command: direct.command, args: [...direct.prefixArgs, ...args], windowsVerbatimArguments: false, shim: direct.shim };
-  }
-  const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
-  const inner = [quote(command), ...args.map(quote)].join(" ");
-  return {
-    command: process.env.ComSpec || "cmd.exe",
-    args: ["/d", "/s", "/c", `"${inner}"`],
-    windowsVerbatimArguments: true,
-  };
 }

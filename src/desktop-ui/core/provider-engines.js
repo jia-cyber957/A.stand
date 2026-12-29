@@ -27,18 +27,17 @@ export function channelCooldownModels(channel) {
     .filter((x) => x.model && x.cd);
 }
 
-function engineModelCount(eid) {
+export function engineModelCount(eid) {
   if (eid === "codex") {
     const cm = Array.isArray(state?.codexModels) ? state.codexModels : [];
     return cm.length || 0;
   }
   if (eid === "deepseek-harness") {
-    const acctModels = (state?.dshModels || []).filter(
-      (m) => m && (m.authType === "account" || m.providerId === "deepseek-account")
-    );
-    if (acctModels.length) return acctModels.length;
-    const acctCh = (state?.dshChannels || []).find((c) => c.authType === "account" || c.providerId === "deepseek-account");
-    return acctCh?.models?.length || 0;
+    // DSH exposes the same models as a flat catalog and per-channel lists.
+    const channels = [...(state?.dshChannels || []), ...(state?.settings?.channels || [])];
+    const disabled = new Set(channels.filter(c => c.enabled === false).map(c => c.id));
+    const models = [...(state?.dshModels || []), ...channels.filter(c => !disabled.has(c.id)).flatMap(c => c.models || [])];
+    return new Set(models.filter(m => m?.id && m.enabled !== false && !disabled.has(m.channelId)).map(m => m.id)).size;
   }
   return (state?.cliSubModels?.[eid] || []).filter((m) => m && !m.isDefault).length;
 }

@@ -3,11 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, PLUGIN_VERSION } from "../core/constants.mjs";
+import { DEFAULT_DAEMON_PORT, PLUGIN_VERSION } from "../core/constants.mjs";
 import { cancelAllCliInstalls } from "../core/cli-install.mjs";
 import { shutdownCliUpgradeManagers } from "../core/cli-install/upgrade-manager.mjs";
 import { waitForJobAck } from "./job-ack.mjs";
-import { ClientRegistry } from "../core/clients.mjs";
+import { ClientRegistry, healthResponds } from "../core/upstream/index.mjs";
 import { appendDaemonEvent } from "../core/diagnostics.mjs";
 import { ExtensionRegistry } from "../core/extensions.mjs";
 import { RelayOrchestrator } from "../core/orchestrator.mjs";
@@ -82,24 +82,6 @@ function isPidAlive(pid) {
   }
 }
 
-async function healthResponds(port, expectedDataDirHash) {
-  if (!Number.isInteger(port) || port <= 0) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2000);
-  try {
-    const res = await fetch(`http://${DEFAULT_DAEMON_HOST}:${port}/api/health`, { signal: controller.signal });
-    if (!res.ok) return false;
-    const body = await res.json();
-    if (body?.ok !== true) return false;
-    if (expectedDataDirHash && body.dataDirHash && body.dataDirHash !== expectedDataDirHash) return false;
-    return true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function acquireStartupLock(lockFile) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -156,7 +138,6 @@ async function main({ autoRefresh = true } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const daemonFile = path.join(dataDir, "daemon.json");
   const lockFile = path.join(dataDir, "daemon.lock");
-  const expectedDataDirHash = crypto.createHash("sha256").update(path.resolve(dataDir)).digest("hex").slice(0, 16);
 
   // Brief retry if another instance is mid-startup to avoid TOCTOU double-bind.
   let locked = acquireStartupLock(lockFile);
@@ -173,7 +154,7 @@ async function main({ autoRefresh = true } = {}) {
       existing &&
       isPidAlive(existing.pid) &&
       existing.pid !== process.pid &&
-      (await healthResponds(existing.port, expectedDataDirHash))
+      (await healthResponds(existing.port, dataDir, { allowLegacy: true }))
     ) {
       appendDaemonEvent(dataDir, { type: "daemon_reuse", existingPid: existing.pid, port: existing.port });
       if (cli.printReady) emitReady(existing, { reused: true });

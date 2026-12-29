@@ -184,10 +184,13 @@ export function createPollingMethods(ops) {
         return waiting;
       },
 
-      async poll(jobId, { waitSec, detail = "summary", onHeartbeat } = {}) {
+      async poll(jobId, { waitSec, detail = "summary", onHeartbeat, clientId } = {}) {
         const deadline = Date.now() + MAX_BLOCKING_WAIT_MS;
         const live = this.jobs.get(jobId);
         const job = live || ops(this).readHandoffJob(jobId);
+        if (clientId && job?.client?.clientId && job.client.clientId !== clientId) {
+          return { status: "not_found", text: `Job ${jobId} has no available result.` };
+        }
         if (job?.status === "interrupted") {
           const sid = job.sessionId ? ` · sessionId=${job.sessionId}` : "";
           const manual = isManualStop(job);
@@ -230,23 +233,24 @@ export function createPollingMethods(ops) {
         });
       },
 
-      async pollMany(jobIds, { waitSec, detail = "summary", onHeartbeat } = {}) {
+      async pollMany(jobIds, { waitSec, detail = "summary", onHeartbeat, clientId } = {}) {
         const ids = [...new Set((jobIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
         if (ids.length === 0) {
           return { status: "not_found", text: "Provide jobId or non-empty jobIds." };
         }
         if (ids.length === 1) {
-          return this.poll(ids[0], { waitSec, detail, onHeartbeat });
+          return this.poll(ids[0], { waitSec, detail, onHeartbeat, clientId });
         }
 
         const deadline = Date.now() + MAX_BLOCKING_WAIT_MS;
         const explicitMs = waitSec && waitSec > 0 ? Math.min(waitSec * 1000, MAX_BLOCKING_WAIT_MS) : MAX_BLOCKING_WAIT_MS;
         const silentDue = (job) => job.stallAlert?.at > (job.lastCheckinAt || 0);
         const longRunReports = new Map();
+        const isOwned = (job) => !clientId || !job?.client?.clientId || job.client.clientId === clientId;
         const runningSet = () =>
           ids
             .map((id) => this.jobs.get(id))
-            .filter((j) => j && j.status === "running");
+            .filter((j) => j && j.status === "running" && isOwned(j));
 
         if (waitSec !== 0 && runningSet().length > 0) {
           const waitBudget = Math.max(0, Math.min(explicitMs, deadline - Date.now()));
@@ -315,8 +319,8 @@ export function createPollingMethods(ops) {
         let allFailed = true;
         for (const id of ids) {
           const job = this.jobs.get(id);
-          if (!job) {
-            const result = await this.poll(id, { waitSec: 0 });
+          if (!job || !isOwned(job)) {
+            const result = await this.poll(id, { waitSec: 0, clientId });
             if (result.status === "completed") allFailed = false;
             sections.push(`=== Job ${id} (${result.status}) ===\n${result.text}`);
             continue;

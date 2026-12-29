@@ -634,7 +634,7 @@ def main():
     parser.add_argument("--target-manifest", default="")
     parser.add_argument("--legacy-before", default="")
     parser.add_argument("--theme", default="light")
-    parser.add_argument("--sheet-script", default=os.environ.get("ASTAND_SHEET_SCRIPT", ""))
+    parser.add_argument("--sheet-script", default=os.environ.get("QA_SHEET_SCRIPT", ""))
     parser.add_argument("--node-path", default=os.environ.get("QA_NODE_PATH", ""))
     parser.add_argument("--sheet-name", default="contact-sheet.png")
     args = parser.parse_args()
@@ -651,6 +651,9 @@ def main():
             # their own file next to it.
             (out_dir / "pairs.json").write_text(
                 json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+        if not args.sheet_script:
+            print("[pairs] --sheet-script / QA_SHEET_SCRIPT not set; skipping contact sheet render.")
+            return 0
         code = run_contact_sheet(pairs_path, out_dir / args.sheet_name,
                                  Path(args.sheet_script), args.node_path)
         print(f"PAIRS {pairs_path} rows={len(rows)} sheet_exit={code}")

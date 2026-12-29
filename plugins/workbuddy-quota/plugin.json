@@ -1,0 +1,21 @@
+{
+  "apiVersion": 1,
+  "id": "workbuddy-quota",
+  "name": "WorkBuddy Quota",
+  "version": "1.0.0",
+  "author": "A.stand contributors (adapted from magpie-community)",
+  "license": "MIT",
+  "entry": "index.mjs",
+  "allowedDomains": ["copilot.tencent.com", "www.workbuddy.cn", "www.workbuddy.ai"],
+  "authorization": true,
+  "authorizationOptions": [
+    { "id": "cn", "label": "WorkBuddy CN · OAuth" },
+    { "id": "global", "label": "WorkBuddy AI · OAuth" }
+  ],
+  "credentials": [
+    { "id": "cn_oauth", "label": "WorkBuddy CN OAuth access token", "domains": ["copilot.tencent.com", "www.workbuddy.cn"], "internal": true },
+    { "id": "global_oauth", "label": "WorkBuddy AI OAuth access token", "domains": ["www.workbuddy.ai"], "internal": true },
+    { "id": "cn_desktop", "label": "WorkBuddy CN desktop .info snapshot", "domains": ["copilot.tencent.com", "www.workbuddy.cn"], "fileExtension": ".info" },
+    { "id": "global_desktop", "label": "WorkBuddy AI desktop .info snapshot", "domains": ["www.workbuddy.ai"], "fileExtension": ".info" }
+  ]
+}

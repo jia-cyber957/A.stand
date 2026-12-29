@@ -22,13 +22,15 @@ import fs from "node:fs";
 import readline from "node:readline";
 const [scenario, logPath] = process.argv.slice(2);
 const sid = "ses_ro_1";
+const declaresMode = new Set(["declare-mode", "fail-config-mode"]).has(scenario);
+const configOptions = declaresMode ? [{ id: "mode", category: "mode", currentValue: "build", options: [] }] : [];
 const log = (line) => fs.appendFileSync(logPath, line + "\\n");
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "Mock RO", version: "1.0.0" } } });
-  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions: [] } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid, configOptions } });
   if (msg.method === "session/load") return send({ jsonrpc: "2.0", id: msg.id, result: {} });
   if (msg.method === "session/set_mode") {
     log("set_mode:" + msg.params.modeId);
@@ -40,7 +42,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     if (scenario === "fail-config-mode" && msg.params.configId === "mode") {
       return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "config mode refused" } });
     }
-    return send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } });
+    if (msg.params.configId === "mode" && !declaresMode) {
+      return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Unknown configuration" } });
+    }
+    return send({ jsonrpc: "2.0", id: msg.id, result: { configOptions } });
   }
   if (msg.method === "session/prompt") {
     log("prompt");
@@ -127,12 +132,32 @@ test("universal-acp: declared read-only mode is sent verbatim and prompt runs on
   assert.doesNotMatch(readOnly.log, /^set_mode:plan$/m);
 });
 
+test("universal-acp: successful set_mode(plan) without a mode config option skips set_config_option and runs read-only turn", { timeout: 60_000 }, async (t) => {
+  const { error, result, log } = await runAcp(t, { scenario: "ok" });
+  assert.equal(error, undefined, error?.message);
+  assert.match(result.text, /hello from mock/);
+  assert.match(log, /^set_mode:plan$/m);
+  assert.match(log, /^prompt$/m);
+  assert.doesNotMatch(log, /^set_config:mode=/m,
+    "no redundant set_config_option(mode) may be sent when the engine does not advertise a mode option");
+});
+
+test("universal-acp: advertised mode config option is still applied after set_mode succeeds", { timeout: 60_000 }, async (t) => {
+  const { error, result, log } = await runAcp(t, { scenario: "declare-mode" });
+  assert.equal(error, undefined, error?.message);
+  assert.match(result.text, /hello from mock/);
+  assert.match(log, /^set_mode:plan$/m);
+  assert.match(log, /^set_config:mode=plan$/m);
+  assert.match(log, /^prompt$/m);
+});
+
 test("universal-acp: set_mode refusal throws READ_ONLY_MODE_REJECTED and prompt is never sent", { timeout: 60_000 }, async (t) => {
   const { error, log } = await runAcp(t, { scenario: "fail-set-mode" });
   assert.ok(error, "turn must reject");
   assert.match(error.message, /\[READ_ONLY_MODE_REJECTED\]/);
   assert.equal(error.code, "READ_ONLY_MODE_REJECTED");
   assert.match(log, /^set_mode:plan$/m);
+  assert.match(log, /^set_config:mode=plan$/m, "config option fallback is attempted after set_mode refusal");
   assert.equal((log.match(/^prompt$/gm) || []).length, 0, "session/prompt call count must be 0");
 });
 

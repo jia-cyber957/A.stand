@@ -11,6 +11,7 @@ import {
   supportsMultiAccountIsolation,
 } from "../cli-profiles.mjs";
 import { beginAccountAttempt, classifyChannelFailure } from "../model-cooldown.mjs";
+import { isLocalResourceOrHostFault } from "../error-classify.mjs";
 import { cooldownKind, dispatchCooldown, isHardWallReason, rememberAccountRotation } from "../store/cooldowns.mjs";
 import { accountScope, normalizeAccountScope } from "../../engines/codex/quota.mjs";
 
@@ -442,6 +443,10 @@ export function createAccountRotationProxy(base, { engineId, store }) {
         }
       } catch (error) {
         if (!settle) throw error;
+        if (isLocalResourceOrHostFault(error)) {
+          settle({ isInterrupted: true });
+          throw error;
+        }
         const kind = classifyChannelFailure(error);
         const current = options.isAttemptCurrent?.() !== false;
         const failureClass = settle(current ? error : { isInterrupted: true }, current ? kind : null);

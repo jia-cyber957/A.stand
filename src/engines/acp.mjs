@@ -92,8 +92,8 @@ export class AcpEngine {
     }
   }
 
-  async listAccountModels(force = false) {
-    return probeAcpAccountModels(this, force);
+  async listAccountModels(force = false, options) {
+    return probeAcpAccountModels(this, force, options);
   }
 
   #profileKey(model, permissionMode = "workspace-write") {

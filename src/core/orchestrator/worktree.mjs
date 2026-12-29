@@ -15,9 +15,8 @@ export function formatMappedDriveSandboxHint({ platform, role, engine, cwd, acti
 
 export function createWorktreeMethods(ops) {
   return {
-    async runManagedAcpTurn({ job, wt, wsKey, repoKey }, engine, base, options) {
+    async runManagedAcpTurn({ job, wt }, engine, base, options) {
       const turn = job.turnSeq;
-      job.writerKeys = job.sandbox !== "read-only" && !wt ? [...new Set([wsKey, repoKey])] : [];
       const onAfterglow = (event) => {
         if (this.jobs.get(job.jobId) === job && job.turnSeq === turn) ops(this).receiveAcpOutput(job, event);
       };

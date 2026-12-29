@@ -276,12 +276,12 @@ test("127.0.0.1:3426 is declared once and imported everywhere", { timeout: TIMEO
   assert.equal(DEFAULT_DAEMON_HOST, "127.0.0.1");
   assert.equal(DEFAULT_DAEMON_PORT, 3426);
   assert.equal(DEFAULT_DAEMON_URL, "http://127.0.0.1:3426");
-  for (const rel of ["src/daemon/http-server.mjs", "src/daemon/index.mjs", "src/core/clients-setup.mjs"]) {
+  for (const rel of ["src/daemon/http-server.mjs", "src/daemon/index.mjs", "src/core/upstream/index.mjs", "src/core/clients-setup.mjs"]) {
     const source = readSource(rel);
     assert.equal(source.includes("3426"), false, `${rel} must not hardcode the default port`);
     assert.match(source, /DEFAULT_DAEMON_(?:HOST|PORT|URL)/, `${rel} must import the shared constant`);
   }
-  assert.match(readSource("src/daemon/index.mjs"), /DEFAULT_DAEMON_HOST/, "health probes use the shared host");
+  assert.match(readSource("src/core/upstream/index.mjs"), /DEFAULT_DAEMON_HOST/, "health probes use the shared host");
 });
 
 /* ------------------------------------------------------------------------------------------------

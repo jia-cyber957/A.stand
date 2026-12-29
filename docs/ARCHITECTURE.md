@@ -6,6 +6,27 @@
 
 ---
 
+## 2026-12-29 · 上下游适配边界
+
+上游是调用 A.stand 的宿主，下游是受派单的执行器。两者沿用下表 8 块职责。同一 CLI 可有两个身份，权限、配置和连接不能混用。巡检入口见[上下游自动适配](workflows/auto-adapt.md)。
+
+| 路径 | 共用能力 | 适配差异与边界 |
+| --- | --- | --- |
+| `daemon → core/upstream/index.mjs` | `clients.mjs` 管注册与握手，`clients-presets.mjs` 定义品牌与门铃能力。`upstream/wake-mode.mjs` 同时供真实 MCP 和自检使用，原调度路径仅兼容转出。 | Antigravity、Claude Code 支持终端门铃。其余默认 MCP 阻塞与轮询，省略等待时按 120 秒处理。保留显式模式、等待参数与全局异步开关的既有优先级。 |
+| `upstream-hosts/` | `catalog` 声明位置及传输形态，`manager` 发现宿主并协调 `markers` 校验和 `backup` 备份，`store/fs-utils` 原子发布。 | 仅接入页显式操作可写专属条目。自检只读已登记槽位、配置、握手时间与回环健康结果，核对数据目录，不创建注册表或补发令牌。 |
+| `orchestrator → core/downstream/execution.mjs` 与 `engines/` | 声明协议与续接上限，解析 Windows 启动脚本并统一拉起子进程。`engines/base.mjs` 管一次性进程超时、输出排空和进程树回收，`acp-base/` 管长连接预算、握手与关闭。 | Codex app-server、Claude stream-json、DSH 和通用 ACP、Headless 各保留参数与响应差异。ACP 续接还需运行时支持，Headless 不接续。引擎不反调守护进程或业务调度。 |
+| `core/downstream/catalog.mjs` 与 `cli-catalog/` | 合并静态清单与 `cli-registry` 校验后的自定义项，模型目录、分账号缓存和仪表盘共用去重及虚拟槽过滤。`quotas.mjs` 声明读数来源、多账号能力、区域、插件与账号校验。 | 原始模型 ID 不改写。额度读取器按来源在 `quotas/providers/index.mjs` 登记，主动探测与被动状态分开。快照及归并结果统一由 `quotas/schema.mjs` 按真实窗口判定 `dual_ring / single_ring / value_only / none`。 |
+
+**网关重放边界。** 按 D12 和 #77 分开处理用户指定的同档 API 保底与普通队列顺延。同一模型 ID 可同时在两处出现，按 `fallbackChain` 判别路径。T4 和认证失败不触发专用保底。策略变更、固定会话、已观察到活动或部分输出、无法证实未执行的限额报错均禁止跨模型重放。
+
+**豆包作为上游的评估。** 本机 `@bytedance/doubao-cli` 2.39.2 的随包 `resources/js_app/cli-help.txt` 列出 `doubao acp serve` 和 `doubao model list`。前者是向调用方提供 ACP 服务。随包存在 `doubao_mcp_helper.exe`，但帮助和安装说明没有给出用户可管理外部 MCP 服务器的稳定配置入口、鉴权传递或完成后自动唤醒契约。本轮保留下游 ACP，暂不加入一键接入清单，不调用私有助手。若后续厂商明确支持 MCP 客户端，先手动验证回环 HTTP 与独立令牌，或用受支持的 stdio 桥。核验 `initialize → tools/list → ask → poll`、等待超时与重连后再增补宿主声明，默认采用阻塞或轮询。
+
+## 2026-12-29 · 任务登记和恢复
+
+- `core/orchestrator/admission.mjs` 供普通派单与 Codex 原生审查共用。初始状态落盘后，同步登记任务、占用写锁、释放队列和全局预留，再通知订阅者。写入任务按规范化工作目录互斥，启用工作树并行且识别到 Git 仓库时同时锁定仓库根目录。新建工作树与只读任务不占原目录的锁。
+- `dispatch.mjs` 取检查点、请求和当前授权中的最严沙箱。只有通过 `thread/resume` 重新设置沙箱的 Codex 已获准恢复期降权。其余引擎需要降权时返回 `unsafe_resume`，保留原检查点。
+- `core/store/job-files.mjs` 经 `fs-utils.mjs` 发布任务文件并处理崩溃恢复读写，`job-snapshots.mjs` 按文件标识维护有界快照索引。调度层决定保存和恢复时机、重建运行表并生成对外视图。
+
 ## 2026-12-13 · 角色与队列增量
 
 - 渠道目录 → core/store/routing-policy.mjs：保底槽只存渠道模型 ID；手选挂载用 via:引擎:渠道模型ID。运行时按当前渠道重新解析，失效或被禁用则拒绝。收回、删除和历史队列的订阅身份互相隔离。
@@ -50,17 +71,17 @@
 | 0 | **桌面外壳** | `desktop/src-tauri/src/{main,daemon,tray,updater}.rs` | 系统托盘常驻、守护进程拉起与优雅排空、窗口承载与内置更新（不放业务逻辑） |
 | 1 | **对外大门与接口** | `src/daemon/{index,http-server,mcp-factory}.mjs`、`src/daemon/routes/`、`src/bridge/stdio-bridge.mjs` | 回环 HTTP 服务、Host/Origin 校验、Bearer/UI Token 鉴权、SSE 实时推送、按业务拆分的 HTTP 路由与 stdio 传话桥 |
 | 2 | **任务调度与会话** | `src/core/orchestrator.mjs`（薄入口）+ `src/core/orchestrator/`、`src/core/{worktree,model-cooldown,gatekeeper}.mjs` | 总开关、并发准入、派单路由与智能选型、冷却与自动降级、会话隔离与崩溃恢复、Worktree 生命周期、异步余波接球与守门员 |
-| 3 | **数据与配置仓库** | `src/core/store.mjs`（薄入口）+ `src/core/store/`、`src/core/{clients,constants,paths}.mjs` | 配置、密钥（`secrets.json`）、上游注册、任务与会话记录的统一原子读写落盘（其他模块不直接私写磁盘状态） |
+| 3 | **数据与配置仓库** | `src/core/store.mjs`（薄入口）+ `src/core/store/`、`src/core/{clients,constants,paths}.mjs`、`src/core/upstream/`、`src/core/upstream-hosts/` | 配置、密钥（`secrets.json`）、上游注册、任务与会话记录的统一原子读写落盘（其他模块不直接私写磁盘状态） |
 | 4 | **供应商、多账号与额度** | `src/core/{cli-registry,cli-profiles,cli-login,cli-install,sqlite-snapshot}.mjs`、`src/core/quotas/`（`schema.mjs`、`registry.mjs`、`cache-store.mjs`、`scheduler.mjs`、`unified.mjs`、`plugin-bridge.mjs`、`providers/*.mjs`） | 21 个引擎（3 个特殊入口 + 18 个预设）（含 `agy`/`copilot`/`amp`/`grok`/`mimo`）、安装升级、登录流、多账号隔离与 L1→L7 脱敏卡片，以及 按账号身份接入的本体主动 / 被动额度 + 插件统一 `items[]` 汇聚接口、脱敏落盘缓存、双通道无感防封刷新调度与 WAL 零写盘快照（零改写外部原配置；MIT 复用登记 `docs/UPSTREAM.json`） |
 | 5 | **技能与扩展** | `src/core/extensions.mjs`（按需拆子目录） | 专职面向 **AI（白泽/祝融）** 下发的子 Agent Skills / MCP / 未来代码级工作流模板、统一内部托管目录与沙箱只读白名单（Turn 1 注入预算上限） |
 | 6 | **统计与诊断** | `src/core/{telemetry,doctor,diagnostics}.mjs` | 上游真实计费与 Prompt Cache 命中率统计、耗时账本、Environment Doctor、一键脱敏诊断包 |
-| 7 | **各家引擎适配** | `src/engines/{base,codex,claude-code,universal-acp,universal-headless}.mjs`、`src/engines/acp/` | 进程树强杀与死代理剥离、各协议 JSON-RPC / ACP / stream-json 驱动（只做协议适配与沙箱约束，不做上层业务策略） |
+| 7 | **各家引擎适配** | `src/core/downstream/`、`src/engines/{base,codex,claude-code,universal-acp,universal-headless}.mjs`、`src/engines/acp/` | 进程树强杀与死代理剥离、各协议 JSON-RPC / ACP / stream-json 驱动（只做协议适配与沙箱约束，不做上层业务策略） |
 | 8 | **插件系统** | `src/core/plugins/`（加载器、清单校验、隔离 JS 子进程 `worker-host.mjs`、加密凭据库与域名白名单/代注入请求工具箱），用户插件落 `<dataDir>/extensions/plugins/`，仓库 `plugins/` 存 5 个 MIT 额度插件 | 一级独立插件底座：承载私有渠道额度适配（`workbuddy-quota`/`qoder-quota`/`codearts-quota`/`doubao-quota`/`minimax-credits`，本地便携版按摘要校验后捆绑，安装版须显式选择 `--with-quota-plugins`，不改变公开安装版默认策略）、未来软路由式独立插件子页面与可选外围小工具；凭据与核心调度完全隔离，额度强制 `advisoryOnly: true` 仅展示 |
 
 > `upgrade-lock`（`src/core/cli-install/upgrade-manager.mjs` 使用的 `upgrade-lock.mjs`）为单进程内存锁边界：仅在当前 daemon 进程内互斥，不跨进程、不落盘。
 
 ### 2.1 CLI 额度分类、统一标准形态与归并契约（2026-12-11 拍板）
-- **2026-12-13 接线核对**：逐引擎声明在 `src/core/cli-catalog/quotas.mjs`；`src/core/quotas/projection.mjs` 为主窗和托盘共用的只读展示入口。`hasOfficialQuota` 表示有本体读取路径，非账号已授权或厂商公开承诺。见[逐项证据与验证范围](research/RESEARCH-CLI-QUOTA-2026-12-13.md)。
+- **2026-12-13 接线核对**：逐引擎声明在 `src/core/cli-catalog/quotas.mjs`；`src/core/quotas/projection.mjs` 为主窗和托盘共用的只读展示入口。`hasOfficialQuota` 表示有本体读取路径，非账号已授权或厂商公开承诺。
 - **3 类数据来源**（无可信来源则仅提示人工核对，不发起探测）：
   1. **本体读取**：`src/core/quotas/providers/` 按提供方解码（如 Codex、OpenCode Go、DeepSeek 直连余额、Copilot SDK、Claude 被动状态栏）。
   2. **纯插件口**：官方无公开 CLI 额度接口，全由独立插件通过宿主代签凭据复用查询并汇入总账（如华为云 CodeArts）。
@@ -91,7 +112,7 @@
 ## 4. 配套规则、目录卫生与发布管线
 
 - **宿主配套规则与 Skill**：`plugin/rules/AGENTS.md`（常驻委托门禁与三梯队动态选型）+ `plugin/skills/agent-relay/{SKILL.md,references/*.md}`（3 层按需作战手册）。
-- **项目目录分层**：`docs/`（活文档、`research/` 提炼调研、`design/` 定稿设计三件套）· `AGENTS.md` + `aoci.*`（里程碑代码认知索引）· `scripts/`（构建、打包、零 Token 门铃 `wait-job.mjs` 与回归测试）· `inputs/`（`.gitignore` 忽略，放竞品参考源码如 `inputs/CodexBar/`、`inputs/magpie/`）。
+- **项目目录分层**：`docs/`（架构、产品、红线、决策与固定巡检流程）· `AGENTS.md`（协作与文档导航）· `scripts/`（构建、打包、零 Token 门铃 `wait-job.mjs`、适配器只读巡检与回归测试）· `plugins/`（5 个 MIT 额度参考插件，默认不打入公开安装版）。
 - **构建与多平台发版**：
   - `npm run build`：esbuild 打包 `dist/{daemon.mjs,desktop.html,stdio-bridge.mjs,wait-job.mjs}`；
   - `npm run package:desktop -- --with-node --zip --installer`：组装 Windows 独立绿色版 / 轻量便携版 / NSIS 安装器；

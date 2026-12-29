@@ -1,13 +1,11 @@
-import { spawn } from "node:child_process";
 import readline from "node:readline";
 import { ROLE_SPECS } from "../core/constants.mjs";
+import { getCliManifest } from "../core/cli-catalog/manifest.mjs";
 import { normalizeEffort } from "../core/effort.mjs";
 import { resolveGenericBinary } from "../core/paths.mjs";
 import { normalizeUsage } from "../core/telemetry.mjs";
-import { launchForShell } from "./universal-acp/env.mjs";
 import { outputPreview } from "./acp-base/output.mjs";
-import { proseTitle, safeKillAll, utf8EnvChecked } from "./base.mjs";
-import { processBudget } from "./acp-base/pool.mjs";
+import { proseTitle, runCliProcess, safeKillAll } from "./base.mjs";
 
 /**
  * Map A.stand's unified tier onto Claude Code's native `--effort` vocabulary. The CLI
@@ -23,7 +21,7 @@ export function claudeNativeEffort(effort) {
 
 /** Build the exact CLI startup argv for one turn (factored out so tests can assert it). */
 export function buildClaudeCodeArgs({ role, model, effort, sandbox, existingSessionId, spec } = {}) {
-  const args = ["-p", "--output-format", "stream-json", "--verbose"];
+  const args = [...getCliManifest("claude-code").args];
   if (existingSessionId) {
     args.push("--resume", existingSessionId);
   } else if (spec?.developerInstructions) {
@@ -65,11 +63,12 @@ export class ClaudeCodeEngine {
     this.activeProcs = new Map(); // sessionId -> proc
   }
 
-  async runTurn({ cwd, role, model, effort, sandbox, prompt, existingSessionId, onActivity, onSessionReady, launchOverlay }) {
+  async runTurn({ cwd, role, model, effort, sandbox, prompt, existingSessionId, onActivity, onSessionReady,
+    launchOverlay, timeoutMs, absoluteTimeoutMs = 4 * 60 * 60_000, signal }) {
     const buddy = this.id === "codebuddy";
     if (buddy && (!launchOverlay?.env?.CODEBUDDY_BASE_URL || sandbox === "read-only"))
       throw new Error("[MOUNT_UNAVAILABLE] CodeBuddy requires a valid mount and writable sandbox.");
-    const bin = resolveGenericBinary(buddy ? "codebuddy" : "claude");
+    const bin = resolveGenericBinary(getCliManifest(this.id).command);
     if (!bin) {
       if (buddy) throw new Error("CodeBuddy CLI not found");
       throw new Error(
@@ -83,20 +82,6 @@ export class ClaudeCodeEngine {
     const args = buildClaudeCodeArgs({ role, model, effort, sandbox, existingSessionId, spec });
     const nativeEffort = claudeNativeEffort(effort);
 
-    const child = launchForShell(bin.command, args, bin.useShell);
-    if (!this.probeOnly) await processBudget.assertRedZoneCapacity();
-    const proc = spawn(child.command, child.args, {
-      cwd,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      windowsVerbatimArguments: child.windowsVerbatimArguments,
-      env: { ...await utf8EnvChecked(), ...launchOverlay?.env },
-    });
-    const releaseEphemeral = processBudget.trackEphemeral(this.id, proc);
-
-    let procKey = existingSessionId || Symbol("pending Claude Code session");
-    this.activeProcs.set(procKey, proc);
-
     let sessionId = existingSessionId || "";
     let finalText = "";
     let failedResult = false;
@@ -105,7 +90,9 @@ export class ClaudeCodeEngine {
     const actions = [];
     const stderrLines = [];
 
-    return new Promise((resolve, reject) => {
+    const { code } = await runCliProcess(this, {
+      bin, args, cwd, env: launchOverlay?.env, input: prompt || "", sessionId, timeoutMs, absoluteTimeoutMs, signal,
+    }, (proc, bindSession) => {
       readline.createInterface({ input: proc.stdout }).on("line", (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
@@ -117,11 +104,7 @@ export class ClaudeCodeEngine {
         }
         if (ev.session_id) {
           sessionId = ev.session_id;
-          if (procKey !== sessionId && this.activeProcs.get(procKey) === proc) {
-            this.activeProcs.delete(procKey);
-            procKey = sessionId;
-            this.activeProcs.set(procKey, proc);
-          }
+          bindSession(sessionId);
           onSessionReady?.(sessionId);
         }
         if (ev.type === "assistant" && ev.message) {
@@ -151,47 +134,33 @@ export class ClaudeCodeEngine {
       readline.createInterface({ input: proc.stderr }).on("line", (line) => {
         if (line.trim()) stderrLines.push(line.trim());
       });
-
-      proc.on("error", (err) => {
-        releaseEphemeral();
-        reject(err);
-      });
-
-      proc.on("close", (code) => {
-        releaseEphemeral();
-        if (this.activeProcs.get(procKey) === proc) this.activeProcs.delete(procKey);
-        if (model?.mounted && (code !== 0 || failedResult || !finalText)) {
-          return reject(new Error(this.id + " API stream did not complete"));
-        }
-        if (code !== 0) {
-          const msg = `claude exited (${code}): ${stderrLines.slice(-5).join(" | ")}`;
-          const err = new Error(msg);
-          if (finalText) err.partialText = finalText;
-          const low = msg.toLowerCase();
-          if (low.includes("rate limit") || low.includes("429") || low.includes("limit reached")) {
-            err.isRateLimit = true;
-            err.resetsAtMs = Date.now() + 5 * 60 * 60 * 1000;
-          }
-          reject(err);
-          return;
-        }
-        resolve({
-          sessionId,
-          turnId: "",
-          reused: Boolean(existingSessionId),
-          resumedFromDisk: Boolean(existingSessionId),
-          resolvedModel,
-          appliedEffort: nativeEffort || "",
-          text: finalText || "(no response text)",
-          usage: normalizeUsage(this.id, rawUsage),
-          actions,
-          elapsedMs: Date.now() - t0,
-        });
-      });
-
-      proc.stdin.write(prompt);
-      proc.stdin.end();
     });
+    if (model?.mounted && (code !== 0 || failedResult || !finalText)) {
+      throw new Error(this.id + " API stream did not complete");
+    }
+    if (code !== 0) {
+      const msg = `claude exited (${code}): ${stderrLines.slice(-5).join(" | ")}`;
+      const err = new Error(msg);
+      if (finalText) err.partialText = finalText;
+      const low = msg.toLowerCase();
+      if (low.includes("rate limit") || low.includes("429") || low.includes("limit reached")) {
+        err.isRateLimit = true;
+        err.resetsAtMs = Date.now() + 5 * 60 * 60 * 1000;
+      }
+      throw err;
+    }
+    return {
+      sessionId,
+      turnId: "",
+      reused: Boolean(existingSessionId),
+      resumedFromDisk: Boolean(existingSessionId),
+      resolvedModel,
+      appliedEffort: nativeEffort || "",
+      text: finalText || "(no response text)",
+      usage: normalizeUsage(this.id, rawUsage),
+      actions,
+      elapsedMs: Date.now() - t0,
+    };
   }
 
   async interruptTurn(sessionId) {

@@ -1,10 +1,29 @@
 import { safeKill, snapshotDescendantPids } from "../base.mjs";
+import { spawnCli } from "../../core/downstream/execution.mjs";
 import { hasProcessLeases, SLOT_TIER_COLD, SLOT_TIER_HOT, SLOT_TIER_WARM } from "./pool.mjs";
 
 export const ACP_IDLE_MS = 15 * 60_000;
 export const ACP_WARM_IDLE_MS = 6 * 60_000;
 export const ACP_COLD_IDLE_MS = 45_000;
 export const ACP_CANCEL_MS = 4_000;
+
+/** Reserve before launch. The caller binds the ticket to its transport until verified exit. */
+export async function spawnAcpChild(engine, bin, args, { cwd, env, signal, tier, allowInRedZone = false }) {
+  signal?.throwIfAborted();
+  const slotTier = engine.probeOnly ? SLOT_TIER_COLD : tier;
+  const ticket = await engine.processBudget.acquire({
+    lane: engine.probeOnly ? "probe" : "business", tier: slotTier, allowInRedZone,
+    deferrable: Boolean(engine.probeOnly && engine.deferrableProbe),
+  });
+  try {
+    signal?.throwIfAborted();
+    if (engine.shuttingDown) throw new Error("ACP engine is shutting down");
+    return { proc: spawnCli(bin, args, { cwd, env }), ticket, slotTier };
+  } catch (error) {
+    ticket.release();
+    throw error;
+  }
+}
 
 export function resolveIdleMs(state) {
   // Respect an explicit non-default reapIdleMs (e.g., short timers in unit tests).
