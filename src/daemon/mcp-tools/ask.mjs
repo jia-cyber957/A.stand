@@ -6,7 +6,9 @@ import {
   WAKE_MODE_MCP_LONG_POLL,
   WAKE_MODE_TERMINAL_DOORBELL,
   effectiveAskWaitSec,
+  resolveBlockingWaitBudget,
   resolveWakeMode,
+  stripModeBDoorbellText,
   wakeReplyLine,
 } from "../../core/upstream/index.mjs";
 
@@ -22,13 +24,18 @@ export function registerAskTool(server, deps) {
   // Pool A #49: resolve this session's adaptive wake mode live (factory-provided).
   const wakeInfo = () => deps.getWakeInfo?.() || resolveWakeMode({});
   const wakeupMode = () => deps.getWakeupMode?.() || "batch";
+  const budgetOf = (wake) => {
+    const live = deps.getWaitBudget?.();
+    if (live && Number.isFinite(live.maxWaitSec)) return live;
+    return resolveBlockingWaitBudget({ wakeMode: wake.wakeMode, toolTimeoutSec: wake.toolTimeoutSec });
+  };
 
   server.registerTool(
     "agent_relay_ask",
     {
       title: "Delegate task or code review to a persistent external subagent",
       description:
-        "Send a task to a persistent external AI subagent ('oracle' advisor/reviewer; 'hephaestus' engineer — BOTH can edit files and use the same working-directory write mutex by default, or parallel Git worktree writers via worktree=true when allowWorktreeParallelWrite is ON). Set mode='review' to run an adversarial code review through Oracle (Codex keeps its native review/start; no cross-model fallback). Respects the master switch, concurrency cap, priority queue and the user's explicit model whitelist. Async replies include a ready-to-run `node wait-job.mjs --data-dir <dataDir> <jobId>` doorbell.",
+        "Send a task to a persistent external AI subagent ('oracle' advisor/reviewer; 'hephaestus' engineer — BOTH can edit files and use the same working-directory write mutex by default, or parallel Git worktree writers via worktree=true when allowWorktreeParallelWrite is ON). Set mode='review' to run an adversarial code review through Oracle (Codex keeps its native review/start; no cross-model fallback). Respects the master switch, concurrency cap, priority queue and the user's explicit model whitelist. Wake contract: Mode A (terminal_doorbell) async replies include a `node wait-job.mjs` doorbell command; Mode B (mcp_long_poll) never uses a doorbell and collects results by staying in agent_relay_poll until completion.",
       inputSchema: {
         mode: z
           .enum(["ask", "review"])
@@ -59,7 +66,7 @@ export function registerAskTool(server, deps) {
           .max(1800)
           .optional()
           .describe(
-            "Optional check-in wait in seconds. Pass 0 to launch asynchronously and return jobId immediately on every host (use for true parallel launches), or omit/set 5-120 to wait (capped at 120s). Adaptive wake (#49): a doorbell-capable host (Antigravity/Claude Code) with Async Background Mode ON auto-launches async with a zero-token `wait-job.mjs` doorbell when omitted (wakeMode=terminal_doorbell); every other MCP host omits -> blocking wait then collect via agent_relay_poll (wakeMode=mcp_long_poll, no automatic background wakeup is promised)."
+            "Optional check-in wait in seconds. Pass 0 to launch asynchronously and return jobId immediately on every host (use for true parallel launches). Positive values wait up to the session's dynamic cap limits.maxBlockingWaitSec (120s default; 120–800s depending on the host MCP tool timeout). Adaptive wake (#49): when omitted, Mode A (terminal_doorbell, wake-capable host with async background ON) launches async with a zero-token doorbell; Mode B (mcp_long_poll) blocks up to limits.defaultBlockingWaitSec (120s, or up to 600s on 900s-timeout hosts) and collects unfinished work via agent_relay_poll long-poll."
           ),
         effort: z
           .enum([...EFFORT_INPUTS])
@@ -118,14 +125,18 @@ export function registerAskTool(server, deps) {
         if (mode === "ask" && !String(args.prompt || "").trim()) {
           return errorResult("prompt is required unless mode='review'.");
         }
-        const wake = wakeInfo();
-        const effectiveWaitSec = effectiveAskWaitSec(args.waitSec, wake);
+        const baseWake = wakeInfo();
+        const budget = budgetOf(baseWake);
+        const wake = { ...baseWake, maxWaitSec: budget.maxWaitSec, defaultWaitSec: budget.defaultWaitSec };
+        const effectiveWaitSec = effectiveAskWaitSec(wake, args.waitSec);
         const shared = {
         strategyVersion: args.strategyVersion,
         checkStrategy: (dispatch) => syncStrategy(gate, dispatch),
           clientContext: clientContext(),
           onHeartbeat: makeHeartbeat(extra),
           waitSec: effectiveWaitSec,
+          maxWaitMs: budget.maxWaitSec * 1000,
+          wakeMode: wake.wakeMode,
         };
         const res = mode === "review"
           ? await orchestrator.ask({
@@ -164,14 +175,8 @@ export function registerAskTool(server, deps) {
         // Only append wake/poll guidance when the job is still running (async/check-in);
         // completed/failed turns already returned their final output and match saved finalText.
         const isTerminal = res.status === "completed" || res.status === "failed" || res.status === "interrupted";
-        let replyText = res.text;
-        if (wake.wakeMode === WAKE_MODE_MCP_LONG_POLL) {
-          replyText = replyText
-            .split("\n")
-            .filter((line) => !line.trim().startsWith("Doorbell (zero-token background wakeup):"))
-            .join("\n");
-        }
-        if (!isTerminal) {
+        let replyText = wake.wakeMode === WAKE_MODE_MCP_LONG_POLL ? stripModeBDoorbellText(res.text) : res.text;
+        if (!isTerminal && !(res.blocked && !res.jobId)) {
           replyText = `${replyText}\n${wakeReplyLine(wake, { jobId: res.jobId || "", wakeupMode: wakeupMode() })}`;
           if (wake.wakeMode === WAKE_MODE_TERMINAL_DOORBELL && /Doorbell \(zero-token background wakeup\):/.test(replyText)) {
             replyText += " wakeMode=terminal_doorbell";

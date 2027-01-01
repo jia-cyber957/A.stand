@@ -27,6 +27,7 @@ import { createJobPersistenceMethods } from "./orchestrator/job-persistence.mjs"
 import { createJobViewMethods } from "./orchestrator/job-view.mjs";
 import { createPerfMethods } from "./orchestrator/perf.mjs";
 import { createPollingMethods } from "./orchestrator/polling.mjs";
+import { createQueueSchedulerMethods } from "./orchestrator/queue-scheduler.mjs";
 import { createQuotaMethods } from "./orchestrator/quota.mjs";
 import { createRecoveryMethods } from "./orchestrator/recovery.mjs";
 import { createReviewMethods } from "./orchestrator/review.mjs";
@@ -90,6 +91,7 @@ const jobPersistenceMethods = createJobPersistenceMethods(ops);
 const jobViewMethods = createJobViewMethods(ops);
 const perfMethods = createPerfMethods();
 const pollingMethods = createPollingMethods(ops);
+const queueSchedulerMethods = createQueueSchedulerMethods(ops);
 const quotaMethods = createQuotaMethods();
 const recoveryMethods = createRecoveryMethods(ops);
 const reviewMethods = createReviewMethods(ops);
@@ -160,6 +162,7 @@ const privateMethods = {
   ...jobPersistenceMethods,
   ...jobViewMethods.private,
   ...pollingMethods.private,
+  ...queueSchedulerMethods.private,
   ...quotaMethods,
   ...recoveryMethods.private,
   ...reviewMethods.private,
@@ -296,13 +299,18 @@ const publicMethods = {
   poll: pollingMethods.public.poll,
   pollMany: pollingMethods.public.pollMany,
   stopJob: jobLifecycleMethods.public.stopJob,
-  review: reviewMethods.public.review,
+  review(args) {
+    return reviewMethods.public.review.call(this, { ...(args || {}), mode: args?.mode || "review" });
+  },
   runDoctor: sessionOpsMethods.runDoctor,
   sessionAction(args, doctorOptions) {
-    if (args.action === "suspend_wait") return this.suspendWait(args.jobId, args.clientId);
+    if (args.action === "suspend_wait") {
+      return this.suspendWait(args.jobId, args.clientId, { maxWaitMs: args.maxWaitMs, wakeMode: args.wakeMode });
+    }
     return sessionOpsMethods.sessionAction.call(this, args, doctorOptions);
   },
   suspendWait: pollingMethods.public.suspendWait,
+  buildCheckinReport: checkinReportMethods.buildCheckinReport,
   fetchProviderModels: connectionsMethods.public.fetchProviderModels,
   testConnection: connectionsMethods.public.testConnection,
   getDashboardState: dashboardMethods.getDashboardState,
@@ -339,6 +347,15 @@ const publicMethods = {
   syncMemoryProtection() {
     return ops(this).syncMemoryProtection();
   },
+  queuedJobs() {
+    return ops(this).queuedJobs();
+  },
+  freeSlots() {
+    return ops(this).freeSlots();
+  },
+  drainQueuedJobs() {
+    return ops(this).drainQueuedJobs();
+  },
 };
 
 export class RelayOrchestrator {
@@ -370,6 +387,11 @@ export class RelayOrchestrator {
     this.cliAccountProbes = new Map(); // engineId -> Promise (never blocks dashboard state)
     this.shuttingDown = false;
     this.jobs = new Map(); // jobId -> job state
+    this.queuedRunners = new Map(); // queued jobId -> non-serialized start thunk
+    this.activeRequestJobs = new Map(); // request dedup key -> active jobId or in-flight admission promise
+    this.queueSeq = 0;
+    this.queueDraining = false;
+    this.queueDrainScheduled = false;
     this.pendingAdmissions = new Set();
     this.pendingBucketAdmissions = new Map(); // bucketKey -> pending admission count
     this.idempotencyJobs = new Map(); // scoped key -> pending admission promise or durable jobId

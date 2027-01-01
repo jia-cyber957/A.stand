@@ -1,6 +1,6 @@
 [package]
 name = "a-stand"
-version = "2.0.0"
+version = "2.1.0"
 description = "A.stand native Windows desktop shell (system tray + WebView2 console)"
 edition = "2021"
 rust-version = "1.77.2"

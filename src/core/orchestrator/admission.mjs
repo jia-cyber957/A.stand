@@ -1,11 +1,19 @@
+import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { initialLongRunGoal } from "../gatekeeper.mjs";
 import { normalizeWorkspaceKey } from "../paths.mjs";
+import { billParts, billSlot, splitSlot } from "../queue-key.mjs";
 import { detectGitRepo } from "../worktree.mjs";
 import { jobLogPath } from "../store/job-files.mjs";
+import { clampInt } from "../store/fs-utils.mjs";
 
 export const MAX_BLOCKING_WAIT_MS = 120_000;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 160;
+const DUPLICATE_PROTECTED_PREFIX = "[DUPLICATE_DISPATCH_PROTECTED]";
+
+// Carries requestHash/promotingJob into nested calls (e.g. review delegating to ask).
+export const admissionContext = new AsyncLocalStorage();
 
 export function sanitizeConversationId(value) {
   const raw = String(value ?? "").trim();
@@ -14,13 +22,20 @@ export function sanitizeConversationId(value) {
   return clean.length >= 2 ? clean : "";
 }
 
+/** Canonical entry key: same account+model share ONE bucket across `slot:` rows and `queueAccounts` pins. */
+export function canonicalEntryConcurrencyKey(model) {
+  const slot = splitSlot(model?.queueKey || "");
+  const rawBilling = String(model?.selectedBillingId || slot.billing || model?.accountProfileId || "").trim();
+  const parts = billParts(rawBilling);
+  const billing = billSlot(parts.profile || "default", parts.region || "");
+  return "entry:" + JSON.stringify([model?.channelId || "", billing, model?.id || ""]);
+}
+
 export function cliConcurrencyBucket(model) {
-  const entryId = String(model?.queueKey || model?.id || "").trim();
-  const fallback = model?.channelId ? "channel:" + model.channelId : (model?.engine || "unknown");
-  const key = "entry:" + (entryId || fallback);
+  const key = canonicalEntryConcurrencyKey(model);
   return {
     key,
-    label: model?.name || model?.modelName || entryId || model?.channelName || model?.engine || "unknown",
+    label: model?.name || model?.modelName || model?.queueKey || model?.id || model?.channelName || model?.engine || "unknown",
     engine: model?.engine || "",
     channelId: model?.channelId || "",
     modelId: model?.id || "",
@@ -32,27 +47,37 @@ export function resolveCliConcurrencyLimit(store, model) {
   const bucket = cliConcurrencyBucket(model);
   const overrides = store?.settings?.cliConcurrencyLimits;
   if (overrides && typeof overrides === "object") {
-    const candidates = [
-      bucket.key,
-      bucket.queueKey,
-      bucket.modelId,
-    ].filter(Boolean);
-    for (const candidate of candidates) {
+    for (const candidate of [bucket.key, bucket.queueKey].filter(Boolean)) {
       const value = overrides[candidate];
-      if (Number.isSafeInteger(value) && value > 0) return value;
+      if (Number.isSafeInteger(value) && value > 0) {
+        return Math.max(1, Math.min(16, value));
+      }
     }
   }
-  const strategies = Array.isArray(store?.settings?.smartStrategies) ? store.settings.smartStrategies : [];
-  const active = strategies.find((s) => s.id === store?.settings?.activeStrategyId);
-  if (active?.maxConcurrencyPerCliEnabled === true &&
-      Number.isSafeInteger(active.maxConcurrencyPerCli) && active.maxConcurrencyPerCli > 0) {
-    return active.maxConcurrencyPerCli;
-  }
-  return null;
+  return clampInt(store?.settings?.defaultEntryConcurrency, 1, 16, 2);
 }
 
-// Upstream MCP client attribution carried on a job (v2 daemon). Includes optional per-window
-// mcpSessionId so parallel windows sharing one clientId remain distinguishable.
+export function computeRequestHash(args = {}) {
+  const mode = args.mode === "review" ? "review" : "ask";
+  const reviewTarget = mode === "review"
+    ? [args.targetType || "uncommittedChanges", args.branch || "", args.sha || ""]
+    : "";
+  const promptText = mode === "review" ? (args.instructions ?? args.prompt ?? "") : (args.prompt ?? "");
+  const tuple = [
+    mode,
+    reviewTarget,
+    args.role || "oracle",
+    String(args.slot || "default").trim() || "default",
+    normalizeWorkspaceKey(args.cwd || process.cwd()),
+    typeof args.sessionId === "string" ? args.sessionId.trim() : "",
+    args.sandbox || "workspace-write",
+    Boolean(args.worktree),
+    String(promptText || "").trim().replace(/\s+/g, " "),
+  ];
+  return crypto.createHash("sha256").update(JSON.stringify(tuple)).digest("hex");
+}
+
+// Upstream MCP client attribution (with per-window mcpSessionId to isolate shared clientIds).
 export function sanitizeClientContext(clientContext) {
   if (!clientContext || typeof clientContext !== "object") return null;
   const clientId = typeof clientContext.clientId === "string" ? clientContext.clientId.trim().slice(0, 64) : "";
@@ -67,9 +92,6 @@ export function sanitizeClientContext(clientContext) {
   };
 }
 
-// Pure silence decision shared by the class and tests. Never mutates the job.
-// OFF  => the Lead is alerted directly at the silence threshold (no judging call).
-
 export function idempotencyIndexKey({ idempotencyKey, idempotencyScope }) {
   // Encode the tuple so delimiters inside either field cannot alias another caller's key.
   return JSON.stringify([idempotencyScope, idempotencyKey]);
@@ -79,6 +101,19 @@ export function releaseJobWriters(activeWriters, job) {
   for (const key of job.writerKeys || []) {
     if (activeWriters.get(key) === job.jobId) activeWriters.delete(key);
   }
+}
+
+function entryRequestHash(entry) {
+  return entry && typeof entry !== "string" ? entry.requestHash : undefined;
+}
+
+function entryJobId(entry) {
+  if (typeof entry === "string") return entry;
+  return entry?.jobId;
+}
+
+function isActiveStatus(status) {
+  return status === "running" || status === "queued";
 }
 
 export function createAdmissionMethods(ops) {
@@ -105,9 +140,58 @@ export function createAdmissionMethods(ops) {
     registerJob({
       jobId, role, slot, title, prompt, summary = prompt, cwd, conversationId, clientAttribution, idempotency,
       selectionMode, requestedEffort, model, accountProfileId = model.selectedBillingId, sessionId = "",
-      writerKeys, bucketReservation, release, logHeader, checkpoint, wt, details,
+      writerKeys, bucketReservation, release, logHeader, checkpoint, wt, details, promotingJob = null,
     }) {
       const now = Date.now();
+      const existingQueued = promotingJob || admissionContext.getStore()?.promotingJob || null;
+      // Global concurrency gate shared by ask & review: a fresh caller already holds one
+      // pendingAdmissions slot (so rawFree >= 0 fits); promotion holds none (needs rawFree > 0).
+      const rawFree = (this.store.settings.maxConcurrency || 1) - ops(this).runningJobs().length - this.pendingAdmissions.size;
+      if (existingQueued ? rawFree <= 0 : rawFree < 0) {
+        release.dropPending?.();
+        throw Object.assign(new Error(
+          `[CONCURRENCY_LIMIT] Global concurrency cap reached (${ops(this).runningJobs().length}/${this.store.settings.maxConcurrency} running). Queued instead of rejecting.`
+        ), {
+          code: "GLOBAL_CAPACITY_FULL", status: "concurrency_limit",
+          concurrencyBucket: bucketReservation.bucket.key, modelId: model.id, engine: model.engine, channelId: model.channelId || "",
+        });
+      }
+      if (existingQueued) {
+        // Synchronous promotion transition: keep live waiters/activities and real jobId, acquire locks now.
+        const fields = {
+          role, slot, title, cwd,
+          promptPreview: String(prompt || "").trim().slice(0, 4000),
+          taskSummary: String(summary || "").replace(/\s+/g, " ").trim().slice(0, 1200),
+          ...(conversationId && { conversationId }),
+          ...(clientAttribution && { client: clientAttribution }),
+          ...(idempotency || {}),
+          selectionMode, requestedEffort,
+          engine: model.engine, modelId: model.id,
+          modelDisplayName: ops(this).displayModelName(model),
+          channelName: model.channelName || "",
+          concurrencyBucket: bucketReservation.bucket.key,
+          ...(model.channelId && { channelId: model.channelId }),
+          ...(model.queueKey && { queueKey: model.queueKey }),
+          ...(accountProfileId && { accountProfileId }),
+          sessionId: sessionId || existingQueued.sessionId || "",
+          status: "running",
+          startedAt: now, lastActivityAt: now, lastCheckinAt: now, lastLongRunAt: now,
+          finishedAt: null, error: null,
+          writerKeys: wt ? [] : writerKeys,
+          ...details,
+        };
+        delete fields.queuePosition;
+        delete existingQueued.queuePosition;
+        Object.assign(existingQueued, fields);
+        this.queuedRunners?.delete(existingQueued.jobId);
+        for (const key of existingQueued.writerKeys) this.activeWriters.set(key, existingQueued.jobId);
+        bucketReservation.release();
+        ops(this).writeStatusSnapshot(existingQueued, { force: true });
+        release({ jobId: existingQueued.jobId });
+        ops(this).emitStateChange("job_status", { jobId: existingQueued.jobId });
+        for (const w of existingQueued.waiters || []) { try { w(); } catch {} }
+        return existingQueued;
+      }
       const job = {
         jobId, role, slot, title, cwd,
         promptPreview: String(prompt || "").trim().slice(0, 4000),
@@ -131,6 +215,7 @@ export function createAdmissionMethods(ops) {
         activities: [], result: null, error: null, waiters: [],
         // Only a newly created checkout is independent. A resumed writer owns its original keys.
         writerKeys: wt ? [] : writerKeys,
+        ...(admissionContext.getStore()?.requestHash && { requestHash: admissionContext.getStore().requestHash }),
         ...details,
       };
       // Publish synchronously. A failed checkpoint must never own a lock or wake a duplicate caller.
@@ -147,7 +232,9 @@ export function createAdmissionMethods(ops) {
       const bucket = cliConcurrencyBucket(model);
       const cap = resolveCliConcurrencyLimit(this.store, model);
       const running = ops(this).runningJobs()
-        .filter((j) => (j.concurrencyBucket || ("entry:" + (j.queueKey || j.modelId || (j.channelId ? "channel:" + j.channelId : j.engine || "unknown")))) === bucket.key)
+        .filter((j) => (j.concurrencyBucket || canonicalEntryConcurrencyKey({
+          id: j.modelId, queueKey: j.queueKey, channelId: j.channelId, selectedBillingId: j.accountProfileId,
+        })) === bucket.key)
         .length;
       const pending = this.pendingBucketAdmissions?.get(bucket.key) || 0;
       if (cap !== null && running + pending >= cap) {
@@ -155,6 +242,7 @@ export function createAdmissionMethods(ops) {
           blocked: true,
           status: "cli_concurrency_limit",
           code: "CLI_CONCURRENCY_LIMIT",
+          concurrencyBucket: bucket.key,
           engine: bucket.engine,
           ...(bucket.channelId && { channelId: bucket.channelId }),
           ...(bucket.modelId && { modelId: bucket.modelId }),
@@ -181,26 +269,26 @@ export function createAdmissionMethods(ops) {
 
     checkEnabled() {
       if (!this.store.settings.enabled) {
-        return {
-          blocked: true,
-          message:
-            "A.stand master switch is OFF. External subagents are disabled — handle this task directly or wait for the user to enable A.stand in the side panel.",
-        };
+        return { blocked: true, message: "A.stand master switch is OFF. External subagents are disabled — handle this task directly or wait for the user to enable A.stand in the side panel." };
       }
       return { blocked: false };
     },
 
-    // Async background mode ("边干边聊"): an omitted waitSec becomes 0 so the chat unlocks instantly.
-    // An explicit waitSec (including 0) always wins.
+    // Omitted waitSec becomes 0 under asyncBackgroundMode; an explicit waitSec (including 0) always wins.
     effectiveWaitSec(waitSec) {
-      if (waitSec === undefined || waitSec === null) {
-        return this.store.settings.asyncBackgroundMode === true ? 0 : waitSec;
-      }
+      if (waitSec === undefined || waitSec === null) return this.store.settings.asyncBackgroundMode === true ? 0 : waitSec;
       return waitSec;
     },
 
-    asyncLaunchText(headline, job, notes = []) {
+    asyncLaunchText(headline, job, notes = [], wakeMode) {
+      const wm = typeof wakeMode === "string" ? wakeMode : wakeMode?.wakeMode;
       const noteLines = notes.length ? `\n${notes.map((n) => `Note: ${n}`).join("\n")}` : "";
+      if (wm === "mcp_long_poll") {
+        const asyncHintB = this.store?.settings?.asyncBackgroundMode === true
+          ? `\n[Async retrieval] asyncBackgroundMode is ON: results are NOT auto-pushed into this chat; call agent_relay_poll(jobIds=["${job.jobId}", ...]) to retrieve the completed output.`
+          : "";
+        return `${headline} Use agent_relay_poll(jobIds=["${job.jobId}", ...]) to collect results.${asyncHintB}${noteLines}`;
+      }
       const asyncHint = this.store?.settings?.asyncBackgroundMode === true
         ? `\n[Async retrieval] asyncBackgroundMode is ON: results are NOT auto-pushed into this chat; call agent_relay_poll(jobIds=["${job.jobId}", ...]) (or run the doorbell command on a wake-capable host) to retrieve the completed output.`
         : "";
@@ -210,7 +298,9 @@ Doorbell (zero-token background wakeup): ${ops(this).doorbellCommand(job.jobId)}
 
     async withAdmission(args, launch) {
       const waitSec = ops(this).effectiveWaitSec(args.waitSec);
-      const deadline = Date.now() + MAX_BLOCKING_WAIT_MS;
+      const maxWaitMs = Number.isFinite(args.maxWaitMs) && args.maxWaitMs > 0 ? args.maxWaitMs : MAX_BLOCKING_WAIT_MS;
+      const deadline = Date.now() + maxWaitMs;
+      const wakeMode = args.wakeMode === "mcp_long_poll" || args.wakeMode === "terminal_doorbell" ? args.wakeMode : undefined;
       ops(this).pruneFinishedJobs();
       // A raised maxConcurrency or memory protection toggle takes effect before admission.
       ops(this).syncProcessBudget?.();
@@ -233,78 +323,149 @@ Doorbell (zero-token background wakeup): ${ops(this).doorbellCommand(job.jobId)}
         : mcpScope
           ? `${baseScope}::sess:${mcpScope}`
           : baseScope;
+      const inheritedHash = admissionContext.getStore()?.requestHash;
+      const requestHash = inheritedHash || computeRequestHash(args);
       const idempotency = idempotencyKey ? { idempotencyKey, idempotencyScope } : null;
       const indexKey = idempotency && idempotencyIndexKey(idempotency);
+      const requestKey = `${idempotencyScope}:${mcpScope}:${requestHash}`;
+      this.idempotencyJobs ??= new Map();
+      this.idempotencyHashes ??= new Map();
+      this.activeRequestJobs ??= new Map();
+
       if (indexKey) {
         const entry = this.idempotencyJobs.get(indexKey);
-        if (typeof entry === "string") {
-          const job = this.jobs.get(entry) || ops(this).readJobSnapshot(entry);
-          if (job?.jobId === entry) return ops(this).replayJob(job, { waitSec, deadline, onHeartbeat: args.onHeartbeat });
+        const knownHash = entryRequestHash(entry) || this.idempotencyHashes.get(indexKey) || "";
+        if (entry && knownHash && knownHash !== requestHash) {
+          const existingId = entryJobId(entry);
+          return {
+            blocked: true,
+            status: "idempotency_conflict",
+            code: "IDEMPOTENCY_CONFLICT",
+            jobId: existingId,
+            text: `[IDEMPOTENCY_CONFLICT] idempotencyKey "${idempotencyKey}" is already bound to a different request` +
+              `${existingId ? ` (job ${existingId})` : ""}. Use a fresh idempotencyKey for a different prompt, cwd or mode.`,
+          };
+        }
+        if (typeof entry === "string" || (entry && entry.jobId && typeof entry.then !== "function")) {
+          const entryId = entryJobId(entry);
+          const job = this.jobs.get(entryId) || ops(this).readJobSnapshot(entryId);
+          if (job?.jobId === entryId) {
+            return ops(this).replayJob(job, { waitSec, deadline, onHeartbeat: args.onHeartbeat, wakeMode, maxWaitMs });
+          }
           this.idempotencyJobs.delete(indexKey);
         } else if (entry) {
           const outcome = await entry;
           // A delegated review synchronously hands its admission over to ask().
-          if (outcome.delegated) return ops(this).withAdmission(args, launch);
-          if ("error" in outcome) throw outcome.error;
-          if (!outcome.jobId) return outcome.result;
+          if (outcome?.delegated) return ops(this).withAdmission(args, launch);
+          if (outcome && "error" in outcome) throw outcome.error;
+          if (!outcome?.jobId) return outcome?.result;
           const job = this.jobs.get(outcome.jobId) || ops(this).readJobSnapshot(outcome.jobId);
-          if (job) return ops(this).replayJob(job, { waitSec, deadline, onHeartbeat: args.onHeartbeat });
+          if (job) return ops(this).replayJob(job, { waitSec, deadline, onHeartbeat: args.onHeartbeat, wakeMode, maxWaitMs });
           return ops(this).withAdmission(args, launch);
+        }
+      } else {
+        // Item 3D duplicate dispatch protection: only ACTIVE jobs without an explicit key merge.
+        const activeEntry = this.activeRequestJobs.get(requestKey);
+        if (typeof activeEntry === "string") {
+          const job = this.jobs.get(activeEntry);
+          if (job && isActiveStatus(job.status)) {
+            return ops(this).replayJob(job, {
+              waitSec, deadline, onHeartbeat: args.onHeartbeat, wakeMode, maxWaitMs, duplicateProtected: true,
+            });
+          }
+          this.activeRequestJobs.delete(requestKey);
+        } else if (typeof activeEntry?.then === "function") {
+          const outcome = await activeEntry.catch(() => null);
+          const jobId = outcome?.jobId || activeEntry.jobId;
+          const job = jobId ? this.jobs.get(jobId) : null;
+          if (job && isActiveStatus(job.status)) {
+            return ops(this).replayJob(job, {
+              waitSec, deadline, onHeartbeat: args.onHeartbeat, wakeMode, maxWaitMs, duplicateProtected: true,
+            });
+          }
         }
       }
 
       const gate = ops(this).checkEnabled();
       if (gate.blocked) return { blocked: true, text: gate.message };
-      const running = ops(this).runningJobs();
-      const pending = this.pendingAdmissions.size;
-      if (running.length + pending >= this.store.settings.maxConcurrency) {
-        return {
-          blocked: true,
-          status: "concurrency_limit",
-          text: `Concurrency cap reached (${running.length}/${this.store.settings.maxConcurrency} running${pending ? `, ${pending} starting` : ""}: ${running.map((j) => `${j.jobId}:${j.role}`).join(", ")}). Poll or finish an existing job, or raise maxConcurrency in A.stand settings.`,
-        };
-      }
+
       const reservation = Symbol();
       this.pendingAdmissions.add(reservation);
       let resolvePending;
-      if (indexKey) this.idempotencyJobs.set(indexKey, new Promise((resolve) => { resolvePending = resolve; }));
-      const release = (outcome) => {
-        if (!this.pendingAdmissions.delete(reservation) || !indexKey) return;
-        if (outcome.jobId) this.idempotencyJobs.set(indexKey, outcome.jobId);
-        else this.idempotencyJobs.delete(indexKey);
-        resolvePending(outcome);
+      const pendingPromise = new Promise((resolve) => { resolvePending = resolve; });
+      pendingPromise.requestHash = requestHash;
+      if (indexKey) { this.idempotencyJobs.set(indexKey, pendingPromise); this.idempotencyHashes.set(indexKey, requestHash); }
+      else this.activeRequestJobs.set(requestKey, pendingPromise);
+      let released = false;
+      const release = (outcome = {}) => {
+        const first = !released;
+        released = true;
+        this.pendingAdmissions.delete(reservation);
+        if (outcome?.jobId) {
+          pendingPromise.jobId = outcome.jobId;
+          if (indexKey) { this.idempotencyJobs.set(indexKey, outcome.jobId); this.idempotencyHashes.set(indexKey, requestHash); }
+          else this.activeRequestJobs.set(requestKey, outcome.jobId);
+        } else if (first) {
+          if (indexKey) { this.idempotencyJobs.delete(indexKey); this.idempotencyHashes.delete(indexKey); }
+          else this.activeRequestJobs.delete(requestKey);
+        }
+        if (first) resolvePending(outcome);
       };
+      release.dropPending = () => { this.pendingAdmissions.delete(reservation); };
       let outcome;
       try {
-        const result = await launch({ waitSec, deadline, clientAttribution, idempotency, release });
-        outcome = { result };
+        let result = await admissionContext.run({ requestHash, wakeMode }, () =>
+          launch({ waitSec, deadline, clientAttribution, idempotency, release, wakeMode, maxWaitMs }));
+        const globalFull = ops(this).runningJobs().length >= (this.store.settings.maxConcurrency || 1);
+        const queueable = ["concurrency_limit", "cli_concurrency_limit"].includes(result?.status)
+          || (globalFull && ["workspace_busy", "session_busy"].includes(result?.status));
+        if (result?.blocked && !result.jobId && queueable && typeof ops(this).enqueueQueuedJob === "function") {
+          result = ops(this).enqueueQueuedJob({
+            args, launch, blockResult: result, clientAttribution, idempotency,
+            wakeMode, maxWaitMs, requestHash, release,
+          });
+        }
+        outcome = result?.jobId ? { result, jobId: result.jobId } : { result };
         return result;
       } catch (error) {
+        if (error?.code === "GLOBAL_CAPACITY_FULL" && typeof ops(this).enqueueQueuedJob === "function") {
+          const queued = ops(this).enqueueQueuedJob({
+            args, launch, blockResult: {
+              blocked: true, status: "concurrency_limit", code: "CONCURRENCY_LIMIT", text: error.message,
+              concurrencyBucket: error.concurrencyBucket, modelId: error.modelId, engine: error.engine, channelId: error.channelId,
+            },
+            clientAttribution, idempotency, wakeMode, maxWaitMs, requestHash, release,
+          });
+          outcome = { result: queued, jobId: queued.jobId };
+          return queued;
+        }
         outcome = { error };
         throw error;
       } finally {
-        release(outcome);
+        release(outcome || {});
       }
     },
 
-    async replayJob(job, { waitSec, deadline, onHeartbeat }) {
+    async replayJob(job, { waitSec, deadline, onHeartbeat, wakeMode, maxWaitMs, duplicateProtected = false }) {
       const { jobId } = job;
       const live = this.jobs.has(jobId);
+      const active = isActiveStatus(job.status);
       let result;
-      if (live && (job.status !== "running" || waitSec !== 0)) {
-        result = await this.poll(jobId, { waitSec, onHeartbeat });
-      } else if (!live && job.status === "running" && waitSec > 0) {
-        const end = Math.min(deadline, Date.now() + waitSec * 1000);
-        while (job.status === "running" && Date.now() < end) {
+      if (live && (!active || waitSec !== 0)) {
+        result = await this.poll(jobId, { waitSec, onHeartbeat, wakeMode, maxWaitMs });
+      } else if (!live && active && waitSec > 0) {
+        const end = Math.min(deadline || Date.now() + MAX_BLOCKING_WAIT_MS, Date.now() + waitSec * 1000);
+        while (isActiveStatus(job.status) && Date.now() < end) {
           await delay(Math.max(0, Math.min(250, end - Date.now())));
           job = ops(this).readJobSnapshot(jobId) || job;
         }
       }
       if (!result) {
         const output = job.status === "completed" && ops(this).readFinalText(jobId);
-        const asyncRetry = job.status === "running" && waitSec === 0;
+        const asyncRetry = active && waitSec === 0;
+        const isQueued = job.status === "queued";
         result = {
-          status: asyncRetry ? "started" : job.status,
+          status: isQueued ? "queued" : asyncRetry ? "started" : job.status,
           jobId,
           role: job.role,
           slot: job.slot,
@@ -313,15 +474,26 @@ Doorbell (zero-token background wakeup): ${ops(this).doorbellCommand(job.jobId)}
           logPath: job.logPath,
           outputPath: job.outputPath,
           sessionId: job.sessionId || "",
+          ...(isQueued && {
+            queuePosition: job.queuePosition || 1,
+            freeSlots: typeof ops(this).freeSlots === "function" ? ops(this).freeSlots() : 0,
+          }),
           ...(job.conversationId && { conversationId: job.conversationId }),
           ...(job.stopReason && { stopReason: job.stopReason }),
-          text: asyncRetry
-            ? ops(this).asyncLaunchText(`[Started · async] Job ${jobId} (${job.role}:${job.slot} · ${job.engine}) is already running.`, job)
-            : output ? ops(this).trimOutputIfHuge(output, jobId)
-              : `Job ${jobId} is ${job.status}${job.error ? `: ${job.error}` : "."}${job.worktreeNotice || ""}`,
+          text: isQueued
+            ? ops(this).asyncLaunchText(
+                `[Queued · async] Job ${jobId} (${job.role}:${job.slot || "default"} · ${job.engine}) is queued (position ${job.queuePosition || 1}).`,
+                job, [], wakeMode)
+            : asyncRetry
+              ? ops(this).asyncLaunchText(`[Started · async] Job ${jobId} (${job.role}:${job.slot} · ${job.engine}) is already running.`, job, [], wakeMode)
+              : output ? ops(this).trimOutputIfHuge(output, jobId)
+                : `Job ${jobId} is ${job.status}${job.error ? `: ${job.error}` : "."}${job.worktreeNotice || ""}`,
         };
       }
-      return { ...result, jobId, deduplicated: true };
+      const text = duplicateProtected
+        ? `${DUPLICATE_PROTECTED_PREFIX} Reusing active job ${jobId}; do not launch it again.\n${result.text || ""}`
+        : result.text;
+      return { ...result, ...(duplicateProtected && { duplicateProtected: true }), text, jobId, deduplicated: true };
     },
   };
 }

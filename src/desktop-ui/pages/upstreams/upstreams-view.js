@@ -29,8 +29,8 @@ function setupCodexNotice() {
   return `<div class="conn-banner waiting" style="margin-top:2px">
     <span class="conn-pulse"></span>
     <span style="flex:1">${esc(L(
-      "Codex 上游无后台自动唤醒：派发完子 Agent 后台长任务后，请在本轮回复中提醒用户稍后发一句「继续」拉取结果。",
-      "Codex upstream has no background auto-wake: after dispatching a long background sub-agent task, tell the user to send a short \"continue\" message later to pull the result."
+      "Codex 上游子任务由 A.stand 后台调度，主 Agent 可通过 agent_relay_poll 接回任务结果。",
+      "Codex subtasks are scheduled in the background by A.stand; the lead agent retrieves results via agent_relay_poll."
     ))}</span>
   </div>`;
 }

@@ -1,6 +1,8 @@
+import os from "node:os";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { buildQueueQuotaView, createStrategySnapshot, normalizeLeadTier, QUOTA_RESET_TIMES } from "../core/orchestrator/strategy-sync.mjs";
-import { normalizeWakeupMode, clientWakeMode } from "../core/upstream/index.mjs";
+import { normalizeWakeupMode, clientWakeMode, resolveBlockingWaitBudget } from "../core/upstream/index.mjs";
+import { findHostDescriptor, readHostConfiguredToolTimeoutSec } from "../core/upstream-hosts/catalog.mjs";
 import { PLUGIN_VERSION } from "../core/constants.mjs";
 import { registerAskTool } from "./mcp-tools/ask.mjs";
 import { registerExtensionsTool } from "./mcp-tools/extensions.mjs";
@@ -47,6 +49,8 @@ export function createRelayMcpServer({
   getMcpSessionId,
   leadTier,
   transportKind = "http",
+  homeDir = os.homedir(),
+  env = process.env,
   doctorOptions,
   extensionRegistry = null,
   plugins = null,
@@ -69,14 +73,40 @@ export function createRelayMcpServer({
     } catch {}
     return normalizeLeadTier(leadTier);
   };
+  // Per-session brief cache for host-config tool timeout lookups (avoids re-reading host
+  // config files on every heartbeat/status while still noticing timeout edits promptly).
+  let timeoutCache = { hostId: "", value: null, at: 0 };
+  const resolveToolTimeoutSec = (wake) => {
+    try {
+      const pub = clientRegistry.getPublic?.(clientId);
+      const explicit = Number(pub?.toolTimeoutSec);
+      if (Number.isFinite(explicit) && explicit >= 60) return explicit;
+      const hostId = [pub?.iconKey, wake?.hostKey].find((id) => id && findHostDescriptor(id, { homeDir, env })) || wake?.hostKey;
+      if (timeoutCache.hostId !== hostId || Date.now() - timeoutCache.at > 5000) {
+        const token = clientRegistry.getSetupToken?.(clientId) || "";
+        const value = readHostConfiguredToolTimeoutSec({ hostId, token, env, home: homeDir });
+        timeoutCache = { hostId, value, at: Date.now() };
+      }
+      return timeoutCache.value;
+    } catch {
+      return null;
+    }
+  };
   // Pool A #49: adaptive wake mode resolved live per call (host metadata + explicit
   // per-slot override + the global async-background switch), never cached at connect.
   const resolveWakeInfo = () => {
+    let base;
     try {
-      return clientWakeMode(clientRegistry.getPublic?.(clientId), strategyStore.settings);
+      base = clientWakeMode(clientRegistry.getPublic?.(clientId), strategyStore.settings);
     } catch {
-      return clientWakeMode(null, strategyStore.settings);
+      base = clientWakeMode(null, strategyStore.settings);
     }
+    const budget = resolveBlockingWaitBudget({ wakeMode: base.wakeMode, toolTimeoutSec: resolveToolTimeoutSec(base) });
+    return { ...base, toolTimeoutSec: budget.toolTimeoutSec, maxWaitSec: budget.maxWaitSec, defaultWaitSec: budget.defaultWaitSec };
+  };
+  const resolveWaitBudget = () => {
+    const { wakeMode, toolTimeoutSec, maxWaitSec, defaultWaitSec } = resolveWakeInfo();
+    return { wakeMode, toolTimeoutSec, maxWaitSec, defaultWaitSec };
   };
   const resolveWakeupMode = () => {
     const settings = strategyStore.settings;
@@ -176,6 +206,7 @@ export function createRelayMcpServer({
     leadTier: resolveLeadTier(),
     getLeadTier: resolveLeadTier,
     getWakeInfo: resolveWakeInfo,
+    getWaitBudget: resolveWaitBudget,
     getWakeupMode: resolveWakeupMode,
     wakeMode: resolveWakeInfo().wakeMode,
     transportKind,

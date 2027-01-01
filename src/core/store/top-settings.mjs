@@ -28,26 +28,16 @@ export function migrateStrategyId(id) {
   return LEGACY_STRATEGY_ID_MAP[id] || id;
 }
 const BUILTINS = [
-  ["max_quality", "全线顶配", "Maximum quality", "全线优先顶尖模型，复杂任务直接拉满。", "Top-tier models first across the board.", "Prefer healthy T1 models suited to the task. Fall back to T2 when quota or cooldown prevents using T1.", "batch", true, 3],
-  ["balanced", "均衡主力", "Balanced", "常规任务优先主力，复杂任务使用顶尖模型。", "Use workhorses for routine work and top models for complex tasks.", "Prefer healthy T2 models for routine work, T1 for complex work, T3 as fallback, and T4 for suitable lightweight tasks.", "batch", true, 2],
-  ["free_first", "免费优先", "Free first", "优先使用免费或即将过期的额度。", "Prioritize free or expiring quota.", "Prefer healthy T4 models with free or expiring quota. Use T2/T3 for routine work and reserve T1 for hard problems.", "batch", false, 1],
-].map(([id, name, nameEn, description, descriptionEn, prompt, wakeupMode, maxConcurrencyPerCliEnabled, maxConcurrencyPerCli]) =>
-  ({ id, name, nameEn, description, descriptionEn, prompt, wakeupMode, maxConcurrencyPerCliEnabled, maxConcurrencyPerCli, builtin: true }));
-export const STRATEGY_CONTROL_DEFAULTS = Object.freeze({ wakeupMode: "batch", maxConcurrencyPerCliEnabled: false, maxConcurrencyPerCli: 1 });
+  ["max_quality", "全线顶配", "Maximum quality", "全线优先顶尖模型，复杂任务直接拉满。", "Top-tier models first across the board.", "Prefer healthy T1 models suited to the task. Fall back to T2 when quota or cooldown prevents using T1.", "batch"],
+  ["balanced", "均衡主力", "Balanced", "常规任务优先主力，复杂任务使用顶尖模型。", "Use workhorses for routine work and top models for complex tasks.", "Prefer healthy T2 models for routine work, T1 for complex work, T3 as fallback, and T4 for suitable lightweight tasks.", "batch"],
+  ["free_first", "免费优先", "Free first", "优先使用免费或即将过期的额度。", "Prioritize free or expiring quota.", "Prefer healthy T4 models with free or expiring quota. Use T2/T3 for routine work and reserve T1 for hard problems.", "batch"],
+].map(([id, name, nameEn, description, descriptionEn, prompt, wakeupMode]) =>
+  ({ id, name, nameEn, description, descriptionEn, prompt, wakeupMode, builtin: true }));
+export const STRATEGY_CONTROL_DEFAULTS = Object.freeze({ wakeupMode: "batch" });
 
-// Per-CLI preferences are not the global concurrency cap. Normalize old invalid data on read.
-export function normalizeMaxConcurrencyPerCli(value, fallback = 1) {
-  const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
-  if (Number.isSafeInteger(n) && n > 0) return n;
-  return Number.isSafeInteger(fallback) && fallback > 0 ? fallback : 1;
-}
-export function normalizeStrategyControls(input, fallback = STRATEGY_CONTROL_DEFAULTS) {
+export function normalizeStrategyControls(input) {
   return {
     wakeupMode: input?.wakeupMode === "individual" ? "individual" : "batch",
-    maxConcurrencyPerCliEnabled: typeof input?.maxConcurrencyPerCliEnabled === "boolean"
-      ? input.maxConcurrencyPerCliEnabled : Boolean(fallback?.maxConcurrencyPerCliEnabled),
-    maxConcurrencyPerCli: normalizeMaxConcurrencyPerCli(
-      input?.maxConcurrencyPerCli, fallback?.maxConcurrencyPerCli ?? 1),
   };
 }
 
@@ -204,10 +194,6 @@ function updateStrategies(settings, patch) {
     const existing = op === "create" ? null : rows.find((row) => row.id === id);
     if (op !== "create" && !existing) invalidStrategy("Unknown strategy.");
     if (op === "create" || op === "edit") {
-      if (command.maxConcurrencyPerCli !== undefined &&
-          (!Number.isSafeInteger(command.maxConcurrencyPerCli) || command.maxConcurrencyPerCli < 1)) {
-        invalidStrategy("Max concurrency per CLI must be a positive integer.");
-      }
       const fields = strategyFields(command, existing || STRATEGY_CONTROL_DEFAULTS);
       if (!fields.name) invalidStrategy("Strategy name is required.");
       const key = fields.name.toLowerCase();
@@ -278,6 +264,7 @@ export function bumpStrategyRevisionIfChanged(previous, draft) {
     smartStrategies: settings.smartStrategies,
     activeStrategyId: settings.activeStrategyId,
     cliConcurrencyLimits: settings.cliConcurrencyLimits || {},
+    defaultEntryConcurrency: settings.defaultEntryConcurrency ?? 2,
     roles: Object.fromEntries(ROLES.map((role) => [role, {
       queue: settings.roles?.[role]?.queue,
       queueTiers: settings.roles?.[role]?.queueTiers,
@@ -358,7 +345,13 @@ function applySettingsPatch(store, patch) {
       patch.maxConcurrency, MIN_CONCURRENCY, MAX_CONCURRENCY_HARD_LIMIT, store.settings.maxConcurrency);
     store.settings.maxConcurrencyManual = patch.maxConcurrencyManual === false ? false : true;
   }
+  if (patch.defaultEntryConcurrency !== undefined) {
+    store.settings.defaultEntryConcurrency = clampInt(
+      patch.defaultEntryConcurrency, MIN_CONCURRENCY, MAX_CONCURRENCY_HARD_LIMIT, store.settings.defaultEntryConcurrency ?? 2);
+  }
   if (patch.cliConcurrencyLimits !== undefined) {
+    // Replaced map semantics: omitted keys drop out; explicit `null` values delete that override
+    // so the entry falls back to `defaultEntryConcurrency`.
     store.settings.cliConcurrencyLimits = normalizeCliConcurrencyLimits(patch.cliConcurrencyLimits);
   }
   if (patch.silentCheckinMin !== undefined) {

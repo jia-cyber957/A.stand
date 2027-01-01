@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-import { resolveWakeMode } from "../../core/upstream/index.mjs";
+import {
+  WAKE_MODE_MCP_LONG_POLL,
+  normalizeWakeupMode,
+  resolveBlockingWaitBudget,
+  resolveWakeMode,
+  stripModeBDoorbellText,
+  wakeReplyLine,
+} from "../../core/upstream/index.mjs";
 
 // Keep the process pool ultra-compact on the MCP wire: the desktop dashboard keeps the full
 // `quarantinedPids` list, the wire only needs the numeric count and the watermark level.
@@ -67,7 +74,7 @@ export function registerSessionTool(server, deps) {
         message: z.string().optional().describe("Steering message when action='steer'."),
       },
     },
-    async (args) => {
+    async (args, extra) => {
       recordCall("agent_relay_session", { action: args.action || "" });
       try {
         const ctx = clientContext();
@@ -80,14 +87,24 @@ export function registerSessionTool(server, deps) {
         const base = args.action === "steer"
           ? { ...scoped, steerSource: "mcp", steerClientName: ctx.clientLabel || clientId }
           : scoped;
-        const res = args.action === "doctor"
-          ? await orchestrator.sessionAction(base, doctorOptions?.() ?? { daemonInfo: { clientRegistry } })
-          : await orchestrator.sessionAction(base);
+        const wake = deps.getWakeInfo?.() || resolveWakeMode({});
+        const budget = deps.getWaitBudget?.() || resolveBlockingWaitBudget({ wakeMode: wake.wakeMode, toolTimeoutSec: wake.toolTimeoutSec });
+        const wakeupMode = normalizeWakeupMode(deps.getWakeupMode?.() || "batch");
+        const maxWaitMs = budget.maxWaitSec * 1000;
+        let res;
+        if (args.action === "doctor") {
+          res = await orchestrator.sessionAction(base, doctorOptions?.() ?? { daemonInfo: { clientRegistry } });
+        } else if (args.action === "suspend_wait" && typeof orchestrator.suspendWait === "function") {
+          res = await orchestrator.suspendWait(base.jobId, clientId, { maxWaitMs, wakeMode: wake.wakeMode, signal: extra?.signal });
+        } else if (args.action === "suspend_wait") {
+          res = await orchestrator.sessionAction({ ...base, maxWaitMs, wakeMode: wake.wakeMode });
+        } else {
+          res = await orchestrator.sessionAction(base);
+        }
         if (args.action === "status") {
           const strategySync = await syncStrategy();
           // Pool A #49: expose this session's effective adaptive wake mode (and a short
           // explanation) at the top level and inside limits, mirroring strategySync.wakeMode.
-          const wake = deps.getWakeInfo?.() || resolveWakeMode({});
           const compacted = compactStatus(res);
           const activeJobs = Array.isArray(compacted.activeJobs)
             ? compacted.activeJobs.map((job) => ({
@@ -95,18 +112,32 @@ export function registerSessionTool(server, deps) {
                 ...(currentMcpSessionId ? { ownedByCurrentSession: job.mcpSessionId === currentMcpSessionId } : {}),
               }))
             : compacted.activeJobs;
+          const wakeFields = {
+            wakeMode: wake.wakeMode,
+            wakeGuidance: wake.guidance,
+            wakeupMode,
+            wakeupModeLocked: wakeupMode === "batch",
+            maxBlockingWaitSec: budget.maxWaitSec,
+            defaultBlockingWaitSec: budget.defaultWaitSec,
+            toolTimeoutSec: Number.isFinite(budget.toolTimeoutSec) ? budget.toolTimeoutSec : null,
+          };
           const payload = {
             ...compacted,
             activeJobs,
             ...(currentMcpSessionId && { mcpSessionId: currentMcpSessionId }),
-            wakeMode: wake.wakeMode,
-            wakeGuidance: wake.guidance,
-            limits: { ...(res.limits || {}), wakeMode: wake.wakeMode, wakeGuidance: wake.guidance },
+            ...wakeFields,
+            limits: { ...(res.limits || {}), ...wakeFields },
             strategySync,
           };
           return { content: [{ type: "text", text: JSON.stringify(payload) }] };
         }
-        const text = typeof res.text === "string" ? res.text : JSON.stringify(res, null, 2);
+        let text = typeof res.text === "string" ? res.text : JSON.stringify(res, null, 2);
+        if (args.action === "suspend_wait" && wake.wakeMode === WAKE_MODE_MCP_LONG_POLL && res?.ok !== false) {
+          const pollLine = `[SUSPENDED_WAIT] Job ${res.jobId || args.jobId} is waiting for ACP background output. Stay in this turn and poll with agent_relay_poll(jobIds=["${res.jobId || args.jobId}"], wakeupMode="${wakeupMode}") until completion.`;
+          text = `${pollLine}\n${wakeReplyLine(wake, { jobId: res.jobId || args.jobId || "", wakeupMode })}`;
+        } else if (args.action === "suspend_wait" && wake.wakeMode === WAKE_MODE_MCP_LONG_POLL) {
+          text = stripModeBDoorbellText(text) || `Job ${args.jobId || ""} cannot suspend_wait now.`;
+        }
         const structured = ["recover", "ack", "doctor"].includes(args.action);
         return {
           content: [{ type: "text", text }],

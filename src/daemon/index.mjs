@@ -11,6 +11,7 @@ import { ClientRegistry, healthResponds } from "../core/upstream/index.mjs";
 import { appendDaemonEvent } from "../core/diagnostics.mjs";
 import { ExtensionRegistry } from "../core/extensions.mjs";
 import { RelayOrchestrator } from "../core/orchestrator.mjs";
+import { createWorktreeJanitor } from "../core/worktree/cleanup.mjs";
 import { RelayStore } from "../core/store.mjs";
 import { TelemetryLogger } from "../core/telemetry.mjs";
 import { createDaemonHttpServer } from "./http-server.mjs";
@@ -165,6 +166,7 @@ async function main({ autoRefresh = true } = {}) {
     const telemetry = new TelemetryLogger(dataDir);
     const extensionRegistry = new ExtensionRegistry(dataDir);
     const orchestrator = new RelayOrchestrator(store, telemetry, { extensionRegistry });
+    const worktreeJanitor = createWorktreeJanitor({ store, orchestrator });
     const clientRegistry = new ClientRegistry(store, dataDir);
     const cacheStore = new QuotaCacheStore(dataDir);
     await cacheStore.load();
@@ -237,10 +239,12 @@ async function main({ autoRefresh = true } = {}) {
     });
     if (cli.printReady) emitReady(info);
     quotaScheduler.start();
+    worktreeJanitor.start();
 
     async function shutdown(code = 0) {
       if (shuttingDown) return;
       shuttingDown = true;
+      worktreeJanitor.stop();
       quotaScheduler.close();
       // Drain queued/running CLI upgrades first so no npm tree outlives (or races) the shutdown.
       let upgrades;

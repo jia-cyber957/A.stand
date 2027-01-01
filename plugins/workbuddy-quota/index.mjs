@@ -80,12 +80,21 @@ export function parseWorkBuddyDesktop(value) {
   }
 }
 
+function cleanMeta(value, max = 160) {
+  return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max) : "";
+}
+
 function stored(token, account) {
   if (typeof token?.accessToken !== "string" || !token.accessToken || !account?.uid) return null;
-  const domain = typeof token.domain === "string" ? token.domain.replace(/^https?:\/\//i, "").split("/")[0] : undefined;
+  const domain = cleanMeta(typeof token.domain === "string" ? token.domain : account.domain, 256)
+    .replace(/^https?:\/\//i, "").split("/")[0] || undefined;
+  const email = cleanMeta(account.email, 200);
+  const nickname = cleanMeta(account.nickname, 80);
   return { accessToken: token.accessToken, expiresAt: expiry(token.expiresAt) || (count(token.expiresIn)
     ? Date.now() + Number(token.expiresIn) * 1000 : 0), uid: String(account.uid), domain,
-    enterpriseId: account.enterpriseId, ...(typeof token.refreshToken === "string" && token.refreshToken ? { refreshToken: token.refreshToken } : {}) };
+    enterpriseId: cleanMeta(account.enterpriseId, 128) || undefined,
+    ...(email ? { email } : {}), ...(nickname ? { nickname } : {}),
+    ...(typeof token.refreshToken === "string" && token.refreshToken ? { refreshToken: token.refreshToken } : {}) };
 }
 
 async function call(host, siteHost, route, { method = "GET", headers = {}, body, credentialSlot, credentialMode } = {}) {
@@ -97,7 +106,8 @@ async function call(host, siteHost, route, { method = "GET", headers = {}, body,
     ...(credentialMode === undefined ? {} : { credentialMode }),
   });
   const json = result.ok ? await result.json() : await result.json().catch(() => null);
-  return { status: result.status, ok: result.ok && json && !Number(json.code), code: Number(json?.code), data: json?.data, json };
+  const usedSlot = result.slot || (typeof credentialSlot === "string" ? credentialSlot : credentialSlot?.[0]) || undefined;
+  return { status: result.status, ok: result.ok && json && !Number(json.code), code: Number(json?.code), data: json?.data, json, slot: usedSlot };
 }
 
 async function awaitGrant(host, siteHost, route, waitCode, headers, deadline) {
@@ -146,43 +156,86 @@ export async function authorize(host, { option = "cn" } = {}) {
   return { authorized: true };
 }
 
-async function readUsage(host, region) {
-  const site = SITE[region];
+const ANCHORED_RE = /^acct:([a-z0-9_-]{1,40}):([a-f0-9]{12,64})$/;
+const anchorMeta = (anchorHash) => anchorHash
+  ? { accountKey: anchorHash, accountLabel: "账号·" + anchorHash.slice(0, 6) } : {};
+
+async function regionGroups(host, region, listed) {
   const oauth = `${region}_oauth`;
   const desktop = `${region}_desktop`;
-  // The host owns the token: the worker only asks whether a credential exists and then names the
-  // slots to inject. `oauth` first, then a desktop `.info` snapshot as the fallback.
-  const configured = await Promise.all([host.credentials.has(oauth), host.credentials.has(desktop)]);
-  if (!configured.some(Boolean)) return null;
-  let last = { region, status: "error" };
+  const anchored = new Map();
+  for (const slot of listed) {
+    const match = typeof slot === "string" ? ANCHORED_RE.exec(slot) : null;
+    if (!match || (match[1] !== oauth && match[1] !== desktop)) continue;
+    const group = anchored.get(match[2]) || { anchorHash: match[2] };
+    if (match[1] === oauth) group.oauth = slot;
+    else group.desktop = slot;
+    anchored.set(match[2], group);
+  }
+  for (const group of anchored.values()) {
+    // OAuth first, desktop .info snapshot for the same account anchor as fallback.
+    group.slots = [group.oauth, group.desktop].filter(Boolean);
+  }
+  const has = async (slot) => {
+    if (listed.includes(slot)) return true;
+    return typeof host.credentials.has === "function" ? Boolean(await host.credentials.has(slot)) : false;
+  };
+  const [legacyOauth, legacyDesktop] = await Promise.all([has(oauth), has(desktop)]);
+  const groups = [...anchored.values()];
+  // Legacy un-anchored slots keep their combined OAuth -> desktop fallback order.
+  if (legacyOauth || legacyDesktop) {
+    groups.push({ anchorHash: "", slots: [legacyOauth ? oauth : null, legacyDesktop ? desktop : null].filter(Boolean) });
+  }
+  return groups;
+}
+
+async function queryGroup(host, region, group) {
+  const site = SITE[region];
+  const credentialSlot = group.slots.length === 1 ? group.slots[0] : group.slots;
+  let last = { region, status: "error", slot: group.slots[0], ...anchorMeta(group.anchorHash) };
   for (const siteHost of site.hosts) {
     const response = await call(host, siteHost, SUMMARY, {
-      method: "POST", credentialSlot: [oauth, desktop], credentialMode: "workbuddy",
+      method: "POST", credentialSlot, credentialMode: "workbuddy",
       headers: { "X-Product": "SaaS", "X-IDE-Type": "WorkBuddy" }, body: {},
     });
     if ([401, 403].includes(response.status)) {
-      last = { region, status: "unauthenticated" };
+      last = { ...last, status: "unauthenticated", slot: response.slot || group.slots[0] };
       continue;
     }
     if (!response.ok) {
-      last = { region, status: "error" };
+      last = { ...last, status: "error", slot: response.slot || group.slots[0] };
       continue;
     }
-    return parseWorkBuddySummary(response.json, region);
+    return { ...parseWorkBuddySummary(response.json, region), slot: response.slot || group.slots[0], ...anchorMeta(group.anchorHash) };
   }
   return last;
 }
 
 export async function quota(host) {
-  const outcomes = await Promise.all(Object.keys(SITE).map(async (region) => {
-    try { return await readUsage(host, region); } catch (error) {
-      const { pluginCode: code, slot, host: targetHost, httpStatus } = error || {};
-      const unauthenticated = ["credential_missing", "credential_expired"].includes(code);
-      return { region, status: unauthenticated ? "unauthenticated" : "error",
-        lastError: { code, slot, host: targetHost, httpStatus } };
+  let listed = [];
+  if (typeof host.credentials.list === "function") {
+    listed = await host.credentials.list().catch(() => []);
+  }
+  const outcomes = [];
+  for (const region of Object.keys(SITE)) {
+    const groups = await regionGroups(host, region, Array.isArray(listed) ? listed : []);
+    for (const group of groups) {
+      try {
+        outcomes.push(await queryGroup(host, region, group));
+      } catch (error) {
+        const { pluginCode: code, slot, host: targetHost, httpStatus } = error || {};
+        const unauthenticated = ["credential_missing", "credential_expired"].includes(code);
+        outcomes.push({ region, slot: group.slots[0], ...anchorMeta(group.anchorHash),
+          status: unauthenticated ? "unauthenticated" : "error",
+          lastError: { code, slot: slot || group.slots[0], host: targetHost, httpStatus } });
+      }
     }
-  }));
-  const snapshots = outcomes.filter(Boolean).map((snapshot) => ({ ...snapshot, engineId: "codebuddy" }));
+  }
+  // Stable: region order cn -> global, and readable snapshots before failed ones per region.
+  const rank = (item) => (item.region === "cn" ? 0 : 1) * 10 + (item.windows?.length ? 0 : 1);
+  const ordered = outcomes.map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item) - rank(b.item) || a.index - b.index).map(({ item }) => item);
+  const snapshots = ordered.map((snapshot) => ({ ...snapshot, engineId: "codebuddy" }));
   return snapshots.length ? { snapshots } : {
     snapshots: [], status: "unauthenticated", lastError: { code: "credential_missing" },
   };

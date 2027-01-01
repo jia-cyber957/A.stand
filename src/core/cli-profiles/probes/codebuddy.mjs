@@ -16,16 +16,22 @@ function readIdentityInfo(dir, legacy = false) {
   for (const ent of entries) {
     if (!ent.isFile() || !/\.info$/i.test(ent.name)) continue;
     const blob = readJsonQuiet(path.join(dir, ent.name));
-    if (!blob || (!legacy && blob.auth?.domain && !["www.codebuddy.cn", "www.codebuddy.ai"].includes(blob.auth.domain)) || blob.lastLogin === false || blob.loggedIn === false) continue;
+    if (!blob || (!legacy && blob.auth?.domain && !["www.codebuddy.cn", "www.codebuddy.ai", "www.workbuddy.cn", "www.workbuddy.ai"].includes(blob.auth.domain)) || blob.lastLogin === false || blob.loggedIn === false) continue;
     const accounts = [blob.account, ...(Array.isArray(blob.accounts) ? blob.accounts : []), blob];
     for (const account of accounts) {
       if (!account || account.lastLogin === false || account.loggedIn === false) continue;
-      const nickname = cleanField(account.nickname, 80);
+      const nickname = cleanField(account.nickname ?? blob.auth?.nickname, 80);
       const uid = cleanId(account.uid);
       const uin = cleanId(account.uin);
       const userId = cleanId(account.userId);
       if (!(uid || uin || userId || (nickname && !legacy))) continue;
-      return { nickname, uid, uin, userId, planType: cleanField(account.type, 40) };
+      return {
+        nickname, uid, uin, userId,
+        email: cleanField(account.email || blob.auth?.email, 160),
+        enterpriseId: cleanId(account.enterpriseId ?? blob.auth?.enterpriseId),
+        domain: cleanField(account.domain || blob.auth?.domain, 120),
+        planType: cleanField(account.type, 40),
+      };
     }
   }
   return null;

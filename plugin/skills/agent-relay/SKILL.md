@@ -51,7 +51,7 @@ A.stand is a **zero-mutation broker** connecting the Lead Agent to persistent ex
    rotate to another account of the same provider, CLI, and model. The new account stays selected after recovery or restart.
    Other failures return redacted diagnostics for the Lead to judge. Three consecutive failures on one model/account
    open its circuit for 15 minutes. If all accounts are unavailable, review the returned snapshots before choosing a model.
-   - **Codex has no background auto-wake.** Doorbell exits/app-server results/Hooks never start a Codex turn; poll running jobs and use scoped `recover`/`ack` for saved results. After a long background launch reply: "后台子任务正在运行，稍后请发一句『继续』以拉取结果". Never promise Codex auto-wake or alter Turn-1 prefixes / other wake paths.
+   - **Mode B `mcp_long_poll` stays in long-poll (including Codex).** Codex and other Mode B hosts have no background auto-wake. Do not end the turn and ask the user to send a follow-up message for running jobs: stay in the current turn and loop `agent_relay_poll(jobIds=[...])` until completion (omitted `waitSec` defaults to `limits.defaultBlockingWaitSec`, up to 600s, and explicit waits cap at `limits.maxBlockingWaitSec`, 120s–800s; 900s-configured hosts reach 600–800s). Wait on original cell/tool handles instead of re-dispatching duplicates; never use a doorbell or `wait-job.mjs` in Mode B (doorbells are Mode A `terminal_doorbell` only). Use scoped `recover`/`ack` only when the user initiates recovery.
 8. **Keep the cheap wins.** Handle simple Q&A, 1–2 file edits, architecture/framing, final
    synthesis, `docs/` updates, and Git/AOCI wrap-up directly. After 2 failed fix attempts on a
    stubborn bug, escalate to `oracle` with symptoms, ruled-out hypotheses, and `file:line`.
@@ -79,6 +79,6 @@ review quality, and keep noisy execution loops out of the main conversation.
 
 | Read this file | When to read it |
 | --- | --- |
-| [references/async-and-recovery.md](references/async-and-recovery.md) | Check `wakeMode` before dispatch. Omitting `waitSec` starts async in `terminal_doorbell` but waits in `mcp_long_poll`. See also check-ins, `wait-job.mjs` exit codes, stall handling, `steer` vs `interrupt`, and `recover` / `resumeJobId` / `ack`. |
+| [references/async-and-recovery.md](references/async-and-recovery.md) | Check `wakeMode` before dispatch. Omitting `waitSec` starts async in `terminal_doorbell` (Mode A) but long-polls in `mcp_long_poll` (Mode B, dynamic 120s–800s budget via `agent_relay_poll`). See also check-ins, Mode A `wait-job.mjs` exit codes, stall handling, `steer` vs `interrupt`, and `recover` / `resumeJobId` / `ack`. |
 | [references/parallel-worktrees.md](references/parallel-worktrees.md) | When `limits.allowWorktreeParallelWrite` is `true` and splitting a multi-module task across 2–3 non-overlapping `hephaestus` `worktree: true` jobs, reviewing diffs, merging `astand/<jobId>` branches, and pruning worktrees. |
 | [references/setup-and-models.md](references/setup-and-models.md) | When the user asks how to install/log into `codex`, `claude-code`, `agy`, or `dsh` (`@deepseek-ai/dsh@latest`, `node_too_old` Node >= 24.9.0 options), configure API channels, or choose model pairings. |

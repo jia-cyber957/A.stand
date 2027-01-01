@@ -59,10 +59,16 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
         if (!this.quotaScheduler) void refreshQueueQuotas(this).catch(() => {});
         const codexRateLimits = this.engines.codex.latestRateLimits;
         const receipts = this.store.listReceipts();
+        const queueSummary = ops(this).buildQueueSummary();
         return {
           enabled: this.store.settings.enabled,
+          ...queueSummary,
           limits: {
             maxConcurrency: this.store.settings.maxConcurrency,
+            defaultEntryConcurrency: this.store.settings.defaultEntryConcurrency ?? 2,
+            freeSlots: queueSummary.freeSlots,
+            queuedCount: queueSummary.queuedCount,
+            queueLimit: queueSummary.queueLimit,
             recommendedMaxConcurrency: recommendMaxConcurrency().recommended,
             silentCheckinMin: this.store.settings.silentCheckinMin,
             longRunCheckinMin: this.store.settings.longRunCheckinMin,
@@ -82,10 +88,13 @@ export function createSessionOpsMethods(ops, resolveWaitJobScript) {
             hephaestus: ops(this).roleStatus("hephaestus"),
           },
           codexRateLimits,
-          activeJobs: ops(this).runningJobs().map((j) => ({
+          activeJobs: ops(this).activeQueueJobs().map((j) => ({
             jobId: j.jobId,
             role: j.role,
             slot: j.slot,
+            status: j.status,
+            queuedAt: j.queuedAt ?? null,
+            queuePosition: j.status === "queued" ? (j.queuePosition || null) : null,
             title: j.title || "",
             sessionId: j.sessionId || "",
             conversationId: j.conversationId || "",

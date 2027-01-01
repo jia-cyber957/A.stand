@@ -76,7 +76,7 @@ export function createDispatchMethods(ops) {
         onHeartbeat,
         checkStrategy,
         disposable = false,
-      }, { waitSec, deadline, clientAttribution, idempotency, release }) {
+      }, { waitSec, deadline, clientAttribution, idempotency, release, wakeMode, promotingJob }) {
         const checkpoint = resumeJobId ? ops(this).readHandoffJob(resumeJobId) : null;
         if (resumeJobId && (!ops(this).canResumeHandoff(checkpoint) || forceNew || checkpoint.role !== role ||
           (requestedConversationId && checkpoint.conversationId && checkpoint.conversationId !== sanitizeConversationId(requestedConversationId)) ||
@@ -185,6 +185,7 @@ export function createDispatchMethods(ops) {
           if (busyJob && (cleanRequestedSid || !gitRepo?.isGit)) {
             return {
               blocked: true,
+              status: "workspace_busy",
               text: `Another job is already writing in ${workDir} (job ${busyJob}). Poll/wait for that job first to avoid concurrent write conflicts.`,
             };
           }
@@ -248,6 +249,7 @@ export function createDispatchMethods(ops) {
         let model = routed || primary;
         let bucketReservation = null;
         let firstAdmissionBlock = null;
+        let firstCapacityBlock = null;
 
         const admissionCandidates = canWalkAdmission ? queue : [queue[0]];
         for (const candidate of admissionCandidates) {
@@ -310,6 +312,7 @@ export function createDispatchMethods(ops) {
           }
           const candReservation = ops(this).reserveCliBucket(candModel);
           if (candReservation.blocked) {
+            firstCapacityBlock ??= candReservation;
             firstAdmissionBlock ??= candReservation;
             continue;
           }
@@ -320,7 +323,7 @@ export function createDispatchMethods(ops) {
           bucketReservation = candReservation;
           break;
         }
-        if (!bucketReservation) return firstAdmissionBlock;
+        if (!bucketReservation) return firstCapacityBlock || firstAdmissionBlock;
 
         const launchTurn = () => {
           const finalSandboxBlock = checkResumeSandbox(model.engine);
@@ -381,7 +384,15 @@ export function createDispatchMethods(ops) {
                 `inspect the checkout and start a fresh session when it is safe.`,
             };
           }
-          const jobId = `job_${crypto.randomBytes(4).toString("hex")}`;
+          const pendingOthers = promotingJob ? this.pendingAdmissions.size : Math.max(0, this.pendingAdmissions.size - 1);
+          const rawFree = (this.store.settings.maxConcurrency || 1) - ops(this).runningJobs().length - pendingOthers;
+          if (promotingJob ? rawFree <= 0 : rawFree < 0) {
+            release.dropPending?.();
+            return { blocked: true, status: "concurrency_limit", code: "CONCURRENCY_LIMIT", concurrencyBucket: bucketReservation.bucket.key,
+              modelId: model.id, engine: model.engine, channelId: model.channelId || "",
+              text: `[CONCURRENCY_LIMIT] Global concurrency cap reached (${ops(this).runningJobs().length}/${this.store.settings.maxConcurrency} running).` };
+          }
+          const jobId = promotingJob?.jobId || `job_${crypto.randomBytes(4).toString("hex")}`;
           const wt = !cleanRequestedSid && gitRepo?.isGit && (worktree === true || busyWriter())
             ? createJobWorktree({ ...gitRepo, dataDir: this.store.dataDir, jobId })
             : null;
@@ -395,7 +406,7 @@ export function createDispatchMethods(ops) {
             jobId, role, slot: cleanSlot, title: requestedExisting?.title || sessionTitle,
             prompt, cwd: effectiveCwd, conversationId, clientAttribution, idempotency,
             selectionMode: selection.mode, requestedEffort: effort || roleCfg.effort || "medium",
-            model, writerKeys, bucketReservation, release, checkpoint, wt,
+            model, writerKeys, bucketReservation, release, checkpoint, wt, promotingJob,
             logHeader: `[${new Date().toISOString()}] Job ${jobId} started (${role}:${cleanSlot}, cwd=${workDir})\n`,
             details: {
               originalCwd: checkpoint?.originalCwd || workDir,
@@ -453,12 +464,13 @@ export function createDispatchMethods(ops) {
             text: ops(this).asyncLaunchText(
               `[Started · async] Job ${jobId} (${role}:${cleanSlot} · ${job.engine}) launched in background.`,
               job,
-              selection.notes
+              selection.notes,
+              wakeMode
             ),
           };
         }
 
-        const receipt = await ops(this).waitWithCheckins(job, runPromise, { explicitWaitSec: waitSec, deadline, onHeartbeat });
+        const receipt = await ops(this).waitWithCheckins(job, runPromise, { explicitWaitSec: waitSec, deadline, onHeartbeat, wakeMode });
         return selection.notes.length ? { ...receipt, text: selection.notes.join("\n") + "\n" + receipt.text } : receipt;
       },
 

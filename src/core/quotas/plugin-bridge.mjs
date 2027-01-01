@@ -1,8 +1,19 @@
 import { safePluginError } from "../plugins/codes.mjs";
 import { isTransientQuotaStatus, quotaDisplayText, quotaScope, quotaSnapshot } from "./schema.mjs";
+import { ANCHORED_SLOT_RE, uniqueHexHashes } from "../plugins/account-anchors.mjs";
 
 const SLUG = /^[a-z0-9_-]{1,40}$/;
+const SLOT_NAME = /^[a-z0-9_-]{1,48}$/;
 const slug = (value) => typeof value === "string" && SLUG.test(value);
+const validSlotName = (value) => typeof value === "string" &&
+  (SLOT_NAME.test(value) || ANCHORED_SLOT_RE.test(value)) && value.length <= 64;
+// Pure-plugin multi-account bridges have no manifest.quotaBinding (plugin.json is immutable);
+// the host pins their engine mapping here and still requires host-observed credential proofs.
+const MULTI_ACCOUNT_BRIDGES = Object.freeze({
+  "workbuddy-quota": (snapshot) => ({ engineId: "codebuddy", region: snapshot.region }),
+  "qoder-quota": (snapshot) => ({ engineId: snapshot.region === "cn" ? "qoder-cn" : "qoder", region: snapshot.region }),
+  "codearts-quota": (snapshot) => ({ engineId: "codearts", region: snapshot.region || "default" }),
+});
 
 // Plugin values stay in display state. The orchestrator never consumes this module.
 export function pluginQuotaProjection(manifest, result) {
@@ -21,7 +32,9 @@ export function pluginQuotaProjection(manifest, result) {
     const region = slug(value.region) ? display(value.region, "default", false) : "default";
     const profileId = slug(value.profileId) ? display(value.profileId, "default", false) : "default";
     const engineId = slug(value.engineId) ? display(value.engineId, null, false) : null;
-    const scope = JSON.stringify([manifest.id, engineId, region, profileId]);
+    const accountKey = typeof value.accountKey === "string" && /^[a-f0-9]{12,64}$/.test(value.accountKey) ? value.accountKey : "";
+    const scope = JSON.stringify([manifest.id, engineId, region, profileId, ...(accountKey ? [accountKey] : [])]);
+    const slot = validSlotName(value.slot) ? value.slot : null;
     const index = seen.get(scope) || 0;
     seen.set(scope, index + 1);
     const windows = (Array.isArray(value.windows) ? value.windows.slice(0, 32) : []).filter((entry) => entry && typeof entry === "object")
@@ -39,7 +52,7 @@ export function pluginQuotaProjection(manifest, result) {
         expiresAt: typeof batch?.expiresAt === "number" ? batch.expiresAt : display(batch?.expiresAt, null, false),
       })) : undefined,
     });
-    return { ...snapshot, engineId, accountLabel: quotaDisplayText(display(value.accountLabel, null), 48) ||
+    return { ...snapshot, engineId, ...(slot ? { slot } : {}), accountLabel: quotaDisplayText(display(value.accountLabel, null), 48) ||
       (position === 0 ? "主" : `备${position}`) };
   });
 }
@@ -90,19 +103,51 @@ export function collectPluginQuotas(plugins) {
  * official account a plugin is fused with.
  */
 export function pluginQuotaBindings(manifest, result, snapshots) {
+  if (!Array.isArray(snapshots) || !snapshots.length) return [];
   const binding = manifest?.quotaBinding;
-  if (!binding || !Array.isArray(snapshots) || !snapshots.length) return [];
-  const hashes = result?.credentialHashes?.[binding.credentialSlot];
-  if (!Array.isArray(hashes) || !hashes.length) return [];
-  const region = binding.region;
-  const candidates = snapshots.filter((snapshot) => (snapshot.region || "default") === region);
-  if (candidates.length !== 1 || !candidates[0].accountScope) return [];
-  return [{
-    pluginId: manifest.id,
-    pluginAccountScope: candidates[0].accountScope,
-    engineId: binding.engineId,
-    region,
-    ...(binding.channelId && { channelId: binding.channelId }),
-    credentialHashes: [...new Set(hashes.filter((hash) => /^[a-f0-9]{64}$/.test(hash)))],
-  }];
+  if (binding) {
+    const hashes = result?.credentialHashes?.[binding.credentialSlot];
+    const region = binding.region;
+    const candidates = snapshots.filter((snapshot) => (snapshot.region || "default") === region);
+    if (candidates.length !== 1) {
+      // Multi-account manifest-bound snapshots each bind through the exact host-injected slot
+      // recorded on that snapshot, never a pooled hash set shared across accounts.
+      const out = [];
+      for (const snapshot of candidates) {
+        if (!snapshot?.accountScope || !validSlotName(snapshot.slot)) continue;
+        const slotHashes = uniqueHexHashes(result?.credentialHashes?.[snapshot.slot]);
+        const anchors = uniqueHexHashes(result?.credentialAnchorHashes?.[snapshot.slot]);
+        if (!slotHashes.length && !anchors.length) continue;
+        out.push({ pluginId: manifest.id, pluginAccountScope: snapshot.accountScope,
+          engineId: binding.engineId, region, ...(binding.channelId && { channelId: binding.channelId }),
+          credentialHashes: slotHashes, ...(anchors.length && { anchorHashes: anchors }) });
+      }
+      return out;
+    }
+    if (!Array.isArray(hashes) || !hashes.length || !candidates[0].accountScope) return [];
+    return [{
+      pluginId: manifest.id,
+      pluginAccountScope: candidates[0].accountScope,
+      engineId: binding.engineId,
+      region,
+      ...(binding.channelId && { channelId: binding.channelId }),
+      credentialHashes: [...new Set(hashes.filter((hash) => /^[a-f0-9]{64}$/.test(hash)))],
+    }];
+  }
+
+  const bridge = MULTI_ACCOUNT_BRIDGES[manifest?.id];
+  if (!bridge) return [];
+  const out = [];
+  for (const snapshot of snapshots) {
+    if (!snapshot?.accountScope || !validSlotName(snapshot.slot)) continue;
+    const mapped = bridge(snapshot);
+    if (!mapped || !slug(mapped.engineId) || !slug(mapped.region)) continue;
+    // Only host-recorded digests for the exact slot that served this reading are admitted.
+    const credentialHashes = uniqueHexHashes(result?.credentialHashes?.[snapshot.slot]);
+    const anchorHashes = uniqueHexHashes(result?.credentialAnchorHashes?.[snapshot.slot]);
+    if (!credentialHashes.length && !anchorHashes.length) continue;
+    out.push({ pluginId: manifest.id, pluginAccountScope: snapshot.accountScope,
+      engineId: mapped.engineId, region: mapped.region, credentialHashes, ...(anchorHashes.length && { anchorHashes }) });
+  }
+  return out;
 }

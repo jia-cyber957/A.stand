@@ -20,6 +20,8 @@ import {
 import { createDaemonHttpServer } from "../src/daemon/http-server.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
+const ESCAPED_VERSION = PACKAGE_VERSION.replace(/\./g, "\\.");
 const TIMEOUT = 15000;
 
 function tempDir(t) {
@@ -29,11 +31,12 @@ function tempDir(t) {
 }
 
 test("formatBuildDisplay renders every combination of available parts", { timeout: TIMEOUT }, () => {
-  assert.equal(formatBuildDisplay({ version: "2.0.0", gitHash: "3910ef7", buildDate: "2026-12-19" }), "2.0.0 (3910ef7 · 2026-12-19)");
-  assert.equal(formatBuildDisplay({ version: "2.0.0", gitHash: "", buildDate: "2026-12-19" }), "2.0.0 (2026-12-19)");
-  assert.equal(formatBuildDisplay({ version: "2.0.0", gitHash: "3910ef7", buildDate: "" }), "2.0.0 (3910ef7)");
-  assert.equal(formatBuildDisplay({ version: "2.0.0", gitHash: "", buildDate: "" }), "2.0.0");
-  assert.equal(formatBuildDisplay({ version: "2.0.0" }), "2.0.0");
+  assert.equal(PACKAGE_VERSION, "2.1.0", "package.json carries the expected release version");
+  assert.equal(formatBuildDisplay({ version: PACKAGE_VERSION, gitHash: "3910ef7", buildDate: "2026-12-19" }), `${PACKAGE_VERSION} (3910ef7 · 2026-12-19)`);
+  assert.equal(formatBuildDisplay({ version: PACKAGE_VERSION, gitHash: "", buildDate: "2026-12-19" }), `${PACKAGE_VERSION} (2026-12-19)`);
+  assert.equal(formatBuildDisplay({ version: PACKAGE_VERSION, gitHash: "3910ef7", buildDate: "" }), `${PACKAGE_VERSION} (3910ef7)`);
+  assert.equal(formatBuildDisplay({ version: PACKAGE_VERSION, gitHash: "", buildDate: "" }), PACKAGE_VERSION);
+  assert.equal(formatBuildDisplay({ version: PACKAGE_VERSION }), PACKAGE_VERSION);
   assert.equal(formatBuildDisplay(), "");
 });
 
@@ -51,9 +54,9 @@ test("resolveBuildInfo honours explicit overrides and a working git", { timeout:
 
   const fromGit = resolveBuildInfo({ rootDir: ROOT, runGit: () => "3910ef7\n" });
   assert.equal(fromGit.gitHash, "3910ef7");
-  assert.equal(fromGit.version, "2.0.0");
+  assert.equal(fromGit.version, PACKAGE_VERSION);
   assert.match(fromGit.buildDate, /^\d{4}-\d{2}-\d{2}$/);
-  assert.equal(fromGit.display, `2.0.0 (3910ef7 · ${fromGit.buildDate})`);
+  assert.equal(fromGit.display, `${PACKAGE_VERSION} (3910ef7 · ${fromGit.buildDate})`);
 });
 
 test("resolveBuildInfo degrades gracefully without git or package.json", { timeout: TIMEOUT }, (t) => {
@@ -62,33 +65,33 @@ test("resolveBuildInfo degrades gracefully without git or package.json", { timeo
   // A missing git binary / missing .git must never throw.
   const thrown = resolveBuildInfo({ rootDir: dir, runGit: () => { throw new Error("spawn git ENOENT"); } });
   assert.equal(thrown.gitHash, "");
-  assert.equal(thrown.version, "2.0.0", "falls back to PLUGIN_VERSION when package.json is absent");
-  assert.equal(thrown.display, `2.0.0 (${thrown.buildDate})`);
+  assert.equal(thrown.version, PACKAGE_VERSION, "falls back to PLUGIN_VERSION when package.json is absent");
+  assert.equal(thrown.display, `${PACKAGE_VERSION} (${thrown.buildDate})`);
 
   // Real git against a non-git temp dir: either empty, or a short hash — never a crash.
   const real = resolveBuildInfo({ rootDir: dir });
   assert.equal(typeof real.gitHash, "string");
-  if (!real.gitHash) assert.equal(real.display, `2.0.0 (${real.buildDate})`);
-  else assert.match(real.display, /^2\.0\.0 \([0-9a-f]{4,} · \d{4}-\d{2}-\d{2}\)$/);
+  if (!real.gitHash) assert.equal(real.display, `${PACKAGE_VERSION} (${real.buildDate})`);
+  else assert.match(real.display, new RegExp(`^${ESCAPED_VERSION} \\([0-9a-f]{4,} · \\d{4}-\\d{2}-\\d{2}\\)$`));
 });
 
 test("esbuild define and env maps carry the same four constants", { timeout: TIMEOUT }, () => {
-  const info = resolveBuildInfo({ version: "2.0.0", gitHash: "3910ef7", buildDate: "2026-12-19" });
+  const info = resolveBuildInfo({ version: PACKAGE_VERSION, gitHash: "3910ef7", buildDate: "2026-12-19" });
   const defines = buildEsbuildDefines(info);
   assert.deepEqual(defines, {
-    __ASTAND_BUILD_VERSION__: '"2.0.0"',
+    __ASTAND_BUILD_VERSION__: JSON.stringify(PACKAGE_VERSION),
     __ASTAND_BUILD_GIT_HASH__: '"3910ef7"',
     __ASTAND_BUILD_DATE__: '"2026-12-19"',
-    __ASTAND_BUILD_DISPLAY__: '"2.0.0 (3910ef7 · 2026-12-19)"',
+    __ASTAND_BUILD_DISPLAY__: JSON.stringify(`${PACKAGE_VERSION} (3910ef7 · 2026-12-19)`),
   });
   assert.deepEqual(buildEnvVars(info), {
-    ASTAND_BUILD_VERSION: "2.0.0",
+    ASTAND_BUILD_VERSION: PACKAGE_VERSION,
     ASTAND_BUILD_GIT_HASH: "3910ef7",
     ASTAND_BUILD_DATE: "2026-12-19",
-    ASTAND_BUILD_DISPLAY: "2.0.0 (3910ef7 · 2026-12-19)",
+    ASTAND_BUILD_DISPLAY: `${PACKAGE_VERSION} (3910ef7 · 2026-12-19)`,
   });
   // A display that is not supplied is derived, never emitted as an empty string.
-  assert.equal(buildEsbuildDefines({ version: "2.0.0", gitHash: "", buildDate: "2026-12-19" }).__ASTAND_BUILD_DISPLAY__, '"2.0.0 (2026-12-19)"');
+  assert.equal(buildEsbuildDefines({ version: PACKAGE_VERSION, gitHash: "", buildDate: "2026-12-19" }).__ASTAND_BUILD_DISPLAY__, JSON.stringify(`${PACKAGE_VERSION} (2026-12-19)`));
 });
 
 test("bundled daemon and desktop page carry baked-in build metadata", { timeout: TIMEOUT }, () => {
@@ -123,12 +126,12 @@ test("/api/health and /api/state expose buildInfo", { timeout: TIMEOUT }, async 
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
-  assert.equal(healthBody.version, "2.0.0");
+  assert.equal(healthBody.version, PACKAGE_VERSION);
   assert.equal(typeof healthBody.pid, "number");
   assert.equal(typeof healthBody.dataDirHash, "string");
   assert.equal(typeof healthBody.buildInfo?.display, "string");
   assert.equal(healthBody.buildInfo.display, formatBuildDisplay(healthBody.buildInfo));
-  assert.ok(healthBody.buildInfo.display.startsWith("2.0.0"));
+  assert.ok(healthBody.buildInfo.display.startsWith(PACKAGE_VERSION));
 
   const state = await fetch(`http://127.0.0.1:${server.port}/api/state`, {
     headers: { "X-Astand-UI-Token": server.uiToken },
@@ -136,7 +139,7 @@ test("/api/health and /api/state expose buildInfo", { timeout: TIMEOUT }, async 
   });
   assert.equal(state.status, 200);
   const stateBody = await state.json();
-  assert.equal(stateBody.version, "2.0.0", "the legacy version field stays intact");
+  assert.equal(stateBody.version, PACKAGE_VERSION, "the legacy version field stays intact");
   assert.equal(stateBody.buildInfo?.display, healthBody.buildInfo.display);
-  assert.equal(stateBody.buildInfo?.version, "2.0.0");
+  assert.equal(stateBody.buildInfo?.version, PACKAGE_VERSION);
 });

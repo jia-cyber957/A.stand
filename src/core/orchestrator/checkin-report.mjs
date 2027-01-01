@@ -118,16 +118,19 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
       return `node "${resolveWaitJobScript()}" ${args.join(" ")}`;
     },
 
-    async buildCheckinReport(job, reason, detail = "summary", screening) {
+    async buildCheckinReport(job, reason, detail = "summary", screening, options = {}) {
+      const wm = typeof options === "string" ? options : options?.wakeMode;
+      const isLongPoll = wm === "mcp_long_poll";
+      const isQueued = job.status === "queued";
       const elapsedSec = ((Date.now() - job.startedAt) / 1000).toFixed(1);
       const silentSec = ((Date.now() - job.lastActivityAt) / 1000).toFixed(1);
       const labels = ops(this).checkinLabels();
-      const isLongRun = reason === "long_run_checkin";
+      const isLongRun = reason === "long_run_checkin" && !isQueued;
       const action = lastMeaningfulAction(job.activities, RECOVER_ACTION_TEXT_MAX);
-      const screeningFields = screening?.reason ? { gatekeeper: screening } : {};
-      const screeningLine = formatLongRunScreening(screening);
+      const screeningFields = screening?.reason && !isQueued ? { gatekeeper: screening } : {};
+      const screeningLine = isQueued ? "" : formatLongRunScreening(screening);
       const checkpoint = isLongRun ? ops(this).writeCheckpoint(job, reason, screeningFields) : null;
-      const rearm = isLongRun ? ops(this).doorbellRearmCommand(job.jobId) : ops(this).doorbellCommand(job.jobId);
+      const rearm = isLongPoll || isQueued ? null : isLongRun ? ops(this).doorbellRearmCommand(job.jobId) : ops(this).doorbellCommand(job.jobId);
       const sid = job.sessionId || "(none)";
       const title = sanitizeHandoffText(job.title || job.jobId, 60);
       const backgroundLine = job.suspended
@@ -159,7 +162,9 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
           rearm,
           ...screeningFields,
           text: [
-            `[Non-Interrupting Inspection · ${reason}] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is STILL RUNNING — ${labels.stillRunning}.`,
+            isQueued
+              ? `[Non-Interrupting Inspection · ${reason}] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is QUEUED (position ${job.queuePosition || 1}) — not started yet.`
+              : `[Non-Interrupting Inspection · ${reason}] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is STILL RUNNING — ${labels.stillRunning}.`,
             `${labels.elapsed}: ${elapsedSec}s | ${labels.silent}: ${silentSec}s | ${labels.session}: ${sid}`,
             ...(screeningLine ? [screeningLine] : []),
             ...(backgroundLine ? [backgroundLine] : []),
@@ -171,7 +176,9 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
             `1) ${labels.keepWaiting}: agent_relay_poll(jobId="${job.jobId}")`,
             `2) ${labels.steer}: agent_relay_session(action="steer", sessionId="${sid}", message="...")`,
             `3) ${labels.stop}: agent_relay_session(action="interrupt", jobId="${job.jobId}")`,
-            `4) ${labels.rearm}: ${rearm}`,
+            isLongPoll
+              ? `4) ${labels.keepWaiting}: agent_relay_poll(jobIds=["${job.jobId}"])`
+              : `4) ${labels.rearm}: ${rearm || ops(this).doorbellCommand(job.jobId)}`,
           ].join("\n"),
         };
       }
@@ -215,9 +222,11 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
         ...screeningFields,
         text: [
           // "STILL RUNNING" is a stable machine-readable token shared with the e2e auto-poll loop.
-          isLongRun
-            ? `[Non-Interrupting Check-in · long_run_checkin · exit 5] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is STILL RUNNING — ${labels.stillRunning}.`
-            : `[Non-Interrupting Check-in · ${reason}] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is STILL RUNNING — ${labels.stillRunning}.`,
+          isQueued
+            ? `[Non-Interrupting Check-in · ${reason}] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is QUEUED at position ${job.queuePosition || 1} (not started yet).`
+            : isLongRun
+              ? `[Non-Interrupting Check-in · long_run_checkin · exit 5] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is STILL RUNNING — ${labels.stillRunning}.`
+              : `[Non-Interrupting Check-in · ${reason}] Job ${job.jobId} (${job.role}:${job.slot || "default"} · ${title}) is STILL RUNNING — ${labels.stillRunning}.`,
           `${labels.elapsed}: ${elapsedSec}s | ${labels.silent}: ${silentSec}s | ${labels.session}: ${sid}`,
           actionLine,
           screeningLine,
@@ -231,7 +240,7 @@ export function createCheckinReportMethods(ops, resolveWaitJobScript) {
           `• ${labels.keepWaiting}: agent_relay_poll(jobId="${job.jobId}")`,
           `• ${labels.steer}: agent_relay_session(action="steer", sessionId="${sid}", message="...")`,
           `• ${labels.stop}: agent_relay_session(action="interrupt", jobId="${job.jobId}")`,
-          isLongRun
+          isLongRun && !isLongPoll && !isQueued
             ? `• ${labels.rearm}: ${rearm}${checkpoint ? ` · ${labels.checkpoint}: ${ops(this).checkpointPath(job.jobId)}` : ""}`
             : `• ${labels.log}: ${job.logPath}`,
         ].filter(Boolean).join("\n"),

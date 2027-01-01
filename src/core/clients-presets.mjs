@@ -9,6 +9,7 @@ const PROFILES = [
   {
     key: "antigravity",
     terminalDoorbell: true,
+    toolTimeoutSec: 900,
     label: "Antigravity",
     color: "#4f46e5",
     patterns: ["antigravity", "agy", "google-antigravity"],
@@ -16,6 +17,7 @@ const PROFILES = [
   },
   {
     key: "codex",
+    toolTimeoutSec: 900,
     label: "Codex CLI",
     color: "#10a37f",
     patterns: ["codex", "openai-codex"],
@@ -24,6 +26,7 @@ const PROFILES = [
   {
     key: "claude-code",
     terminalDoorbell: true,
+    toolTimeoutSec: 900,
     label: "Claude Code",
     color: "#d97757",
     patterns: ["claude", "claude-code", "anthropic"],
@@ -92,4 +95,9 @@ export function matchClientPreset(name) {
 
 export function presetByKey(key) {
   return CLIENT_PRESETS.find((preset) => preset.key === key) || null;
+}
+
+/** Declared host MCP tool timeout capability (seconds), or 0 when the preset has no known long timeout. */
+export function presetToolTimeoutSec(key) {
+  return PROFILES.find((preset) => preset.key === key)?.toolTimeoutSec || 0;
 }

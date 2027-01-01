@@ -97,7 +97,7 @@ export function renderSettingsPage() {
   const buildDisplay = state?.buildInfo?.display
     || (typeof __ASTAND_BUILD_DISPLAY__ !== "undefined" ? __ASTAND_BUILD_DISPLAY__ : "")
     || state?.version
-    || "2.0.0";
+    || "2.1.0";
 
   return `<div class="content-inner">
     <div>

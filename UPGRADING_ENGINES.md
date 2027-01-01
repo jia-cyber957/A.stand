@@ -20,7 +20,7 @@ If a vendor changes its CLI flags, ACP methods, output schema, or login files, l
 | **Loopback gateway mounts** | `src/engines/gateway/*` | Mounts a user-picked API channel model onto an adapted CLI via a process-scoped loopback gateway and short-lived token. Never writes CLI config files. |
 | **Quota readers & 4-mode projection** | `src/core/cli-catalog/quotas.mjs` · `src/core/quotas/providers/index.mjs` · `src/core/quotas/schema.mjs` · `src/core/quotas/merge.mjs` | Declares evidence/provider/region/plugin binding per engine; official probes, passive status-line readers, and plugin bindings merge into `dual_ring` / `single_ring` / `value_only` / `none`. |
 
-> Google Antigravity **CLI** (`agy`) is an ACP downstream preset (`agy acp` via `universal-acp`), not a separate engine driver file. Legacy standalone Antigravity plugin install scripts were retired — v2 builds with `npm run build` and connects to hosts over `/mcp` (or `dist/stdio-bridge.mjs`).
+> Google Antigravity **CLI** (`agy`) is an ACP downstream preset (`agy acp` via `universal-acp`), not a separate engine driver file. Legacy standalone Antigravity plugin install scripts were retired — A.stand builds with `npm run build` and connects to hosts over `/mcp` (or `dist/stdio-bridge.mjs`).
 
 ---
 
@@ -72,7 +72,7 @@ If a vendor changes its CLI flags, ACP methods, output schema, or login files, l
    # 7-tool MCP surface + review fold-in regression (in-process, port 0, 30s watchdog)
    node --test scripts/test-mcp-7-tools.mjs
 
-   # v2 daemon E2E or full black-box E2E (use bounded runner timeouts)
+   # daemon E2E or full black-box E2E (use bounded runner timeouts)
    npm run test:v2
    npm run test:e2e
    ```

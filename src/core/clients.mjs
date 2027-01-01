@@ -71,6 +71,15 @@ export function cleanClientIconPath(value, { lstat = (target) => fs.lstatSync(ta
   return resolved;
 }
 
+/** `0` = auto (detect from host config); otherwise integer seconds in 60..900. Returns null on invalid. */
+function normalizeToolTimeoutSec(value) {
+  if (value === undefined || value === null || value === "") return 0;
+  const n = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (!Number.isInteger(n)) return null;
+  return n === 0 || (n >= 60 && n <= 900) ? n : null;
+}
+const toolTimeoutError = () => Object.assign(new Error("toolTimeoutSec must be 0 (auto) or an integer from 60 to 900."), { status: 400 });
+
 export class ClientRegistry {
   constructor(store, dataDir) {
     if (!store) throw new Error("ClientRegistry requires a RelayStore");
@@ -124,6 +133,7 @@ export class ClientRegistry {
           : [],
         // Pool A #49: optional per-slot explicit wake-mode override ("" = auto by host).
         wakeMode: normalizeWakeMode(item.wakeMode),
+        toolTimeoutSec: normalizeToolTimeoutSec(item.toolTimeoutSec) ?? 0,
         note: cleanText(item.note, 400),
         createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
         firstSeenAt: typeof item.firstSeenAt === "string" ? item.firstSeenAt : "",
@@ -199,6 +209,7 @@ export class ClientRegistry {
       antiRecursionEngines: [...client.antiRecursionEngines],
       // Only surfacing a non-empty override keeps the legacy public payload byte-identical.
       ...(client.wakeMode ? { wakeMode: client.wakeMode } : {}),
+      toolTimeoutSec: client.toolTimeoutSec || 0,
       maskedToken: maskSecret(this.#token(client.id)),
       createdAt: client.createdAt,
       firstSeenAt: client.firstSeenAt,
@@ -302,10 +313,12 @@ export class ClientRegistry {
     }
   }
 
-  create({ label, iconKey, note, reusePending = false, wakeMode } = {}) {
+  create({ label, iconKey, note, reusePending = false, wakeMode, toolTimeoutSec } = {}) {
     if (wakeMode !== undefined && String(wakeMode).trim() && !normalizeWakeMode(wakeMode)) {
       throw Object.assign(new Error("wakeMode must be \"terminal_doorbell\" or \"mcp_long_poll\"."), { status: 400 });
     }
+    const cleanTimeout = normalizeToolTimeoutSec(toolTimeoutSec);
+    if (cleanTimeout === null) throw toolTimeoutError();
     if (reusePending && !cleanText(label, 80) && !presetByKey(iconKey)) {
       const existing = this.clients.find(
         (c) => c.status === "waiting" && !c.firstSeenAt && !c.customName && c.totalCalls === 0 && c.enabled !== false
@@ -333,6 +346,7 @@ export class ClientRegistry {
       clientIconPath: "",
       antiRecursionEngines: [...(preset?.antiRecursionEngines || [])],
       wakeMode: normalizeWakeMode(wakeMode),
+      toolTimeoutSec: cleanTimeout,
       note: cleanText(note, 400),
       createdAt: now,
       firstSeenAt: "",
@@ -423,12 +437,15 @@ export class ClientRegistry {
     return this.#public(client);
   }
 
-  update(clientId, { customName, customIconKey, enabled, leadTier, wakeMode, regenerateToken } = {}) {
+  update(clientId, { customName, customIconKey, enabled, leadTier, wakeMode, toolTimeoutSec, regenerateToken } = {}) {
     const client = this.#record(clientId);
     if (!client) return null;
     if (leadTier !== undefined && leadTier !== "strong" && leadTier !== "normal") {
       throw Object.assign(new Error("leadTier must be \"strong\" or \"normal\"."), { status: 400 });
     }
+    const cleanTimeout = normalizeToolTimeoutSec(toolTimeoutSec);
+    if (toolTimeoutSec !== undefined && cleanTimeout === null) throw toolTimeoutError();
+    if (toolTimeoutSec !== undefined) client.toolTimeoutSec = cleanTimeout;
     const normalizedWakeMode = wakeMode === undefined ? undefined : normalizeWakeMode(wakeMode);
     if (wakeMode !== undefined && String(wakeMode).trim() && !normalizedWakeMode) {
       throw Object.assign(new Error("wakeMode must be \"terminal_doorbell\" or \"mcp_long_poll\"."), { status: 400 });

@@ -31,7 +31,10 @@ export function createRecoveryMethods(ops) {
           if (typeof snap.idempotencyKey === "string" && snap.idempotencyKey && typeof snap.idempotencyScope === "string") {
             this.idempotencyJobs.set(idempotencyIndexKey(snap), snap.jobId);
           }
-          if (snap.status !== "running" || !snap.pid || isProcessAlive(snap.pid) || this.jobs.has(snap.jobId)) continue;
+          if (this.jobs.has(snap.jobId)) continue;
+          const orphanRunning = snap.status === "running" && Boolean(snap.pid) && !isProcessAlive(snap.pid);
+          const orphanQueued = snap.status === "queued" && (!snap.pid || !isProcessAlive(snap.pid));
+          if (!orphanRunning && !orphanQueued) continue;
           const manual = isManualStop(snap);
           const { snapshot: recovered, prompt, activities } = recoverInterruptedJob(this.store, snap, {
             manual, error: manual ? MANUAL_STOP_ERROR : CRASH_RECOVERY_ERROR,

@@ -1,8 +1,8 @@
-# A.stand v2 前后端架构与平级模块地图（权威地图）
+# A.stand 前后端架构与平级模块地图（权威地图）
 
 账号行（#62）：`queue-key.mjs` 只处理可序列化的行键与公共展示去重，`queue-accounts.mjs` 负责旧记录解析、区域和当前角色预留集。UI/MCP 原样传队列键；模型目录与引擎拿基础模型 ID，配额、冷却、续接以计费槽位区分。会话归属绑定实际账号，队列展示只看选择，不受运行中替补影响。多条同模型行时，无账号的裸模型 ID 不可任意猜一个。
 
-> 本文件锁定 **A.stand v2** 的前后端平级模块骨架、职责边界与扩展位。所有后续开发严格遵守**「平级排开不套娃、各模块守好职责不循环引用、全仓正式源码与样式文件遵循两档行数门禁（`guard_common.py` 默认 `>500` 行温和提醒不阻塞、`>800` 行硬阻塞，严禁为凑行数硬切碎片）」**原则。
+> 本文件锁定 **A.stand** 的前后端平级模块骨架、职责边界与扩展位。所有后续开发严格遵守**「平级排开不套娃、各模块守好职责不循环引用、全仓正式源码与样式文件遵循两档行数门禁（`guard_common.py` 默认 `>500` 行温和提醒不阻塞、`>800` 行硬阻塞，严禁为凑行数硬切碎片）」**原则。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 路径 | 共用能力 | 适配差异与边界 |
 | --- | --- | --- |
-| `daemon → core/upstream/index.mjs` | `clients.mjs` 管注册与握手，`clients-presets.mjs` 定义品牌与门铃能力。`upstream/wake-mode.mjs` 同时供真实 MCP 和自检使用，原调度路径仅兼容转出。 | Antigravity、Claude Code 支持终端门铃。其余默认 MCP 阻塞与轮询，省略等待时按 120 秒处理。保留显式模式、等待参数与全局异步开关的既有优先级。 |
+| `daemon → core/upstream/index.mjs` | `clients.mjs` 管注册与握手，`clients-presets.mjs` 定义品牌与门铃能力。`upstream/wake-mode.mjs` 同时供真实 MCP 和自检使用，原调度路径仅兼容转出。 | Antigravity、Claude Code 支持终端门铃；服务端锁定 `batch` 聚合唤醒。其余默认 MCP 阻塞与轮询（默认最长 120 秒，长超时宿主最高可放宽至 800 秒），保留显式模式、等待参数与全局异步开关的既有优先级。 |
 | `upstream-hosts/` | `catalog` 声明位置及传输形态，`manager` 发现宿主并协调 `markers` 校验和 `backup` 备份，`store/fs-utils` 原子发布。 | 仅接入页显式操作可写专属条目。自检只读已登记槽位、配置、握手时间与回环健康结果，核对数据目录，不创建注册表或补发令牌。 |
 | `orchestrator → core/downstream/execution.mjs` 与 `engines/` | 声明协议与续接上限，解析 Windows 启动脚本并统一拉起子进程。`engines/base.mjs` 管一次性进程超时、输出排空和进程树回收，`acp-base/` 管长连接预算、握手与关闭。 | Codex app-server、Claude stream-json、DSH 和通用 ACP、Headless 各保留参数与响应差异。ACP 续接还需运行时支持，Headless 不接续。引擎不反调守护进程或业务调度。 |
 | `core/downstream/catalog.mjs` 与 `cli-catalog/` | 合并静态清单与 `cli-registry` 校验后的自定义项，模型目录、分账号缓存和仪表盘共用去重及虚拟槽过滤。`quotas.mjs` 声明读数来源、多账号能力、区域、插件与账号校验。 | 原始模型 ID 不改写。额度读取器按来源在 `quotas/providers/index.mjs` 登记，主动探测与被动状态分开。快照及归并结果统一由 `quotas/schema.mjs` 按真实窗口判定 `dual_ring / single_ring / value_only / none`。 |
@@ -96,32 +96,32 @@
 
 ---
 
-## 3. 前端平级区域地图（`src/desktop-ui/` · 4 块平级区域）
+## 3. 前端平级区域地图（`src/desktop-ui/` · React 19 + TypeScript + Vite 6 离线单包）
 
-桌面控制台经 `scripts/build-desktop-ui.mjs` 离线编译为单一 `dist/desktop.html`（严格离线 CSP，无外链/CDN/eval），全部正式前端源码与样式文件遵循 **`>500` 行温和提醒 / `≤800` 行硬上限** 两档标准（按职责自然拆分，严禁硬切碎片）：
+桌面控制台经 `scripts/build-desktop-ui.mjs`（Vite 6 + React 19 + TypeScript）离线编译为单一 `dist/desktop.html`（严格离线 CSP，无外链/CDN/eval），全部正式前端源码与样式文件遵循 **`>500` 行温和提醒 / `≤800` 行硬上限** 两档标准（按职责自然拆分，严禁硬切碎片）：
 
 | 区域 | 目录 / 落位 | 职责范围 |
 | :--- | :--- | :--- |
-| **1. 主壳** | `src/desktop-ui/app.js`（瘦身为薄主壳）、`template.html`、`icons.js` | 左侧导航、顶栏、全局总开关、主题与双语切换、页面路由与全局状态 |
-| **2. 8 个平级页面** | `src/desktop-ui/pages/`（`upstreams-view.js`、`roles-view.js`、`providers-view.js`、`observability-view.js`、`plugins-view.js`、`settings-view.js`）+ `activity-view.js`、`extensions-view.js`（按清晰职责自然拆分，硬上限 ≤800 行） | 与软件左侧 8 个菜单一一对应：已接上游、实时任务、角色与队列、技能与扩展、模型供应商、观测（原缓存与耗时）、**插件**、全局设置（未来插件自带独立子页面时，采用软路由式在「插件」下点箭头展开） |
-| **3. 公共弹窗与组件** | `src/desktop-ui/{cli-catalog-modal,cli-detail-modal,update-modal}.js`、`quota-bars.js`（规划锁定）及新增弹窗组件 | CLI 安装/升级、账号详情、智能选型策略弹窗、批量导入 Skill 弹窗、通用额度进度条等复用模块 |
-| **4. 样式区** | `src/desktop-ui/styles/`（拆分为基础深浅配色令牌、公共组件样式、各页面专属样式；编译时自动拼入离线单包） | 完整保留原有深浅双主题令牌与视觉外观，打包产物保持离线单文件且零外链 |
+| **1. 主壳与状态上下文** | `src/desktop-ui/react/{main.tsx,App.tsx}`、`src/desktop-ui/react/{context,hooks,lib}/`、`template.html` | 左侧导航、顶栏、全局总开关、主题与双语切换、SSE/状态同步、页面路由与托盘浮窗（`/?view=tray-popover`） |
+| **2. 8 个平级页面** | `src/desktop-ui/react/pages/`（`ClientsPage`、`ActivityPage`、`RolesPage`、`ExtensionsPage`、`ProvidersPage`、`ObservabilityPage`、`PluginsPage`、`SettingsPage` 等） | 与软件左侧 8 个菜单一一对应：已接上游、实时任务、角色与队列、技能与扩展、模型供应商、观测（用量与链路）、**插件**、全局设置 |
+| **3. 公共弹窗与组件** | `src/desktop-ui/react/components/`、`src/desktop-ui/react/modals/` | 唯一全局 `#astand-tooltip-portal`、四处共享圆形额度微件、CLI 安装/升级弹窗、账号与模型详情弹窗、策略编辑弹窗、批量导入 Skill 弹窗等复用模块 |
+| **4. 样式区** | `src/desktop-ui/styles/*.css`（基础深浅配色令牌、公共组件样式、各页面专属样式；编译时自动拼入离线单包） | 完整保留 36 份深浅双主题令牌与视觉外观，打包产物保持离线单文件且零外链 |
 
 ---
 
 ## 4. 配套规则、目录卫生与发布管线
 
 - **宿主配套规则与 Skill**：`plugin/rules/AGENTS.md`（常驻委托门禁与三梯队动态选型）+ `plugin/skills/agent-relay/{SKILL.md,references/*.md}`（3 层按需作战手册）。
-- **项目目录分层**：`docs/`（架构、产品、红线、决策与固定巡检流程）· `AGENTS.md`（协作与文档导航）· `scripts/`（构建、打包、零 Token 门铃 `wait-job.mjs`、适配器只读巡检与回归测试）· `plugins/`（5 个 MIT 额度参考插件，默认不打入公开安装版）。
+- **项目目录分层**：`docs/`（架构、产品、红线、决策与固定巡检流程）· `AGENTS.md`（协作与文档导航）· `scripts/`（构建、打包、版本一致性校验、零 Token 门铃 `wait-job.mjs`、适配器只读巡检与回归测试）· `plugins/`（5 个 MIT 额度参考插件，默认不打入公开安装版）。
 - **构建与多平台发版**：
-  - `npm run build`：esbuild 打包 `dist/{daemon.mjs,desktop.html,stdio-bridge.mjs,wait-job.mjs}`；
+  - `npm run build`：esbuild 打包 `dist/{daemon.mjs,stdio-bridge.mjs,wait-job.mjs,worker-host.mjs}`，Vite 6 + React 19 + TypeScript 打包离线单文件 `dist/desktop.html`；
   - `npm run package:desktop -- --with-node --zip --installer`：组装 Windows 独立绿色版 / 轻量便携版 / NSIS 安装器；
-  - `.github/workflows/release.yml`：推送 `v*` 标签自动触发 Windows / macOS / Linux 三端矩阵构建并附 `latest.json`、`latest.json.sig` 与 `SHASUMS256.txt` 发布至 GitHub Releases。
+  - `.github/workflows/release.yml`：推送 `v*` 标签自动校验版本一致性（`scripts/check-release-version.mjs`）并触发 Windows / macOS / Linux 三端矩阵构建，附 `latest.json`、`latest.json.sig` 与 `SHASUMS256.txt` 发布至 GitHub Releases。
 
 ---
 
 ## 5. 安全、零侵入与测试底线
 
 1. **零改写与密钥隔离**：只读外部 CLI 配置（Kiro SQLite 采用临时目录一致性快照只读，严禁在源目录产生 `-wal`/`-shm`）；**彻底放弃内置 WebView2 网页 Cookie 与手动粘贴 Cookie 方案**；API Key 存本机 `secrets.json`（`0600`），插件凭据独立 AES-256-GCM 存 `<dataDir>/extensions/plugins-secrets.json`（带域名约束的凭据由宿主代注入，worker 不可直读明文），绝不入库或进诊断包。
-2. **工作区与零项目复制传递**：两个角色都默认 `workspace-write` + 同目录写互斥（Worktree 并行与完全访问需显式开启）。**跨引擎上下文/技能/交接日志传递原则（2026-12-07 拍板）**：绝不往用户项目目录复制或写入临时文件夹；非 Codex ACP 引擎直接读取 `~/.astand/` 路径；Codex 通过 `sandbox_workspace_write.writable_roots` 定向放开两个非密钥、非检查点子目录（`~/.astand/extensions/skills/` 与纯文本交接副本 `~/.astand/handoff-logs/`，不含根目录 `secrets.json`、`worktrees/` 与守护进程信任的 `jobs/` 检查点）。
-3. **验证与门卫**：施工期跑秒级单测、构建与技能库 `guard_common.py --staged`（默认同时查隐私 + `>500 提醒 / >800 硬阻塞` 两档行数门禁）；整波池 A 全部完工后统一跑 1 次隔离零外连真浏览器黑盒验收（`tests/e2e/qa_pool_a.mjs`）与 `guard_common.py --all --links`。
+2. **工作区与零项目复制传递**：两个角色都默认 `workspace-write` + 同目录写互斥（Worktree 并行与完全访问需显式开启；受管 `~/.astand/worktrees/` 终态超 24h 自动静默自洁）。**跨引擎上下文/技能/交接日志传递原则（2026-12-07 拍板）**：绝不往用户项目目录复制或写入临时文件夹；非 Codex ACP 引擎直接读取 `~/.astand/` 路径；Codex 通过 `sandbox_workspace_write.writable_roots` 定向放开两个非密钥、非检查点子目录（`~/.astand/extensions/skills/` 与纯文本交接副本 `~/.astand/handoff-logs/`，不含根目录 `secrets.json`、`worktrees/` 与守护进程信任的 `jobs/` 检查点）。
+3. **验证与门卫**：提交与发版前跑通 `npm run build`、`npx tsc --noEmit`、`node scripts/check-release-version.mjs`、`npm run check:guard`、`node scripts/check-adapters.mjs`、`npm run test:v2` 与 `npm run test:e2e`，确保零隐私泄露、零断链、零循环依赖。

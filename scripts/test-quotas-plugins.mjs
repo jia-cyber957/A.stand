@@ -573,3 +573,30 @@ test("quota commands preserve stderr and recognize MiniMax's structured exit err
   assert.deepEqual(await readMiniMaxQuota({ run, parseJson: parseQuotaJson }),
     { status: "unauthenticated", error: "mmx_not_configured" });
 });
+
+test("anchored credential slots inherit declared slot scope and never widen domains or localSign", TIMEOUT, async () => {
+  const { derivePluginCredentialAnchor } = await import("../src/core/plugins/account-anchors.mjs");
+  const value = JSON.stringify({ accessToken: fixtureSecret, uid: "acct-u1", domain: "www.workbuddy.cn" });
+  const hash = derivePluginCredentialAnchor("workbuddy-quota", "cn_oauth", value);
+  assert.match(hash, /^[a-f0-9]{12,64}$/);
+  const anchored = `acct:cn_oauth:${hash}`;
+  const wbManifest = validateManifest({
+    ...manifest, id: "workbuddy-quota", allowedDomains: ["www.workbuddy.cn", "www.workbuddy.ai"],
+    credentials: [{ id: "cn_oauth", label: "CN OAuth", domains: ["www.workbuddy.cn"] }],
+  });
+  const vault = new Map([[anchored, value]]);
+  const credentials = { get: async (_id, slot) => vault.get(slot) ?? null };
+  const http = createPluginHttp(wbManifest, credentials, {
+    lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+    request: async (_url, { headers }) => {
+      assert.equal(headers.authorization, `Bearer ${fixtureSecret}`);
+      return { status: 200, body: "{}" };
+    },
+  });
+  assert.equal((await http("https://www.workbuddy.cn/summary",
+    { credentialSlot: anchored, credentialMode: "workbuddy" })).slot, anchored);
+  await assert.rejects(http("https://www.workbuddy.ai/summary",
+    { credentialSlot: anchored, credentialMode: "workbuddy" }), { pluginCode: "domain_not_allowed" });
+  await assert.rejects(http("https://www.workbuddy.cn/summary",
+    { credentialSlot: "acct:undeclared:" + hash, credentialMode: "workbuddy" }), /Undeclared/);
+});

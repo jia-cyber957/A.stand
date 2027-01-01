@@ -40,7 +40,9 @@ function fixture(t, maxConcurrency = 1) {
   orchestrator.engines["claude-code"] = { runTurn: run("claude") };
   t.after(async () => {
     turns.resolve();
-    await Promise.all([...orchestrator.jobs.keys()].map((jobId) => orchestrator.poll(jobId, { waitSec: 1 })));
+    await orchestrator.drainQueuedJobs?.();
+    await Promise.all([...orchestrator.jobs.keys()].map((jobId) => orchestrator.poll(jobId, { waitSec: 2 })));
+    await orchestrator.shutdown?.().catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   });
   return {
@@ -57,21 +59,34 @@ function fixture(t, maxConcurrency = 1) {
 for (const maxConcurrency of [1, 2]) {
   test(`ask and review start without waiting for a delayed quota preflight (${maxConcurrency} slot cap)`, async (t) => {
     const ctx = fixture(t, maxConcurrency);
-    const burst = Array.from({ length: 8 }, (_, i) => (i % 2 ? ctx.ask() : ctx.review()));
+    const burst = Array.from({ length: 8 }, (_, i) =>
+      i % 2 ? ctx.ask({ prompt: `Orca ask ${i}` }) : ctx.review({ instructions: `Orca review ${i}` }));
     // #45: the quota read runs in the background; admission slots are released as soon as the
-    // selected model is launched, so no request stays parked in pendingAdmissions.
-    assert.equal(ctx.orchestrator.pendingAdmissions.size, 0);
-
+    // selected model is launched (or enqueued), so no request stays parked in pendingAdmissions.
     const receipts = await Promise.all(burst);
     assert.equal(receipts.filter(({ status }) => status === "started").length, maxConcurrency);
-    assert.equal(receipts.filter(({ status }) => status === "concurrency_limit").length, 8 - maxConcurrency);
+    assert.equal(receipts.filter(({ status }) => status === "queued").length, 8 - maxConcurrency);
+    assert.equal(new Set(receipts.map(({ jobId }) => jobId)).size, 8, "capacity overflow queues distinct jobs instead of rejecting");
+    assert.equal(ctx.orchestrator.queuedJobs().length, 8 - maxConcurrency);
     assert.deepEqual(ctx.calls, ["review", "ask"].slice(0, maxConcurrency));
     assert.equal(ctx.running(), maxConcurrency);
     // One bounded background quota check per engine at a time, never more than the dispatch burst.
     assert.ok(ctx.quotaReads() >= 1 && ctx.quotaReads() <= maxConcurrency);
     assert.equal(ctx.peakRunning(), maxConcurrency);
     assert.equal(ctx.orchestrator.pendingAdmissions.size, 0);
+    ctx.finishTurns();
+    await orchestratorDrain(ctx.orchestrator);
+    assert.equal(ctx.orchestrator.queuedJobs().length, 0);
+    assert.equal(ctx.peakRunning(), maxConcurrency, "queued jobs never exceed global maxConcurrency");
   });
+
+  async function orchestratorDrain(orchestrator) {
+    for (let i = 0; i < 50 && orchestrator.queuedJobs().length; i++) {
+      await orchestrator.drainQueuedJobs();
+      await delay(10);
+    }
+    await Promise.all([...orchestrator.jobs.keys()].map((jobId) => orchestrator.poll(jobId, { waitSec: 2 })));
+  }
 }
 
 test("non-Codex review transfers its only slot and idempotency key to ask", async (t) => {
@@ -92,7 +107,7 @@ test("scoped retries share a job during preflight, while running and after resta
   const ctx = fixture(t, 2);
   const args = { idempotencyKey: "  request-7  ", clientContext: { clientId: "lead-a" } };
   const launch = ctx.ask(args);
-  const duplicate = ctx.review({ ...args, idempotencyKey: "request-7" });
+  const duplicate = ctx.ask({ ...args, idempotencyKey: "request-7" });
   const waitingRetry = ctx.ask({ ...args, waitSec: 2 });
   const otherClient = ctx.review({ ...args, clientContext: { clientId: "lead-b" } });
   const [first, second, other] = await Promise.all([launch, duplicate, otherClient]);
@@ -111,6 +126,13 @@ test("scoped retries share a job during preflight, while running and after resta
   assert.equal(ctx.snapshot(first.jobId).idempotencyKey, "request-7");
   assert.equal(ctx.snapshot(first.jobId).idempotencyScope, "lead-a");
   assert.equal(ctx.snapshot(other.jobId).idempotencyScope, "lead-b");
+
+  // Item 3D: reusing the same idempotencyKey with a different mode/prompt/cwd is an explicit conflict.
+  const conflict = await ctx.review({ ...args, idempotencyKey: "request-7" });
+  assert.equal(conflict.blocked, true);
+  assert.equal(conflict.status, "idempotency_conflict");
+  assert.equal(conflict.code, "IDEMPOTENCY_CONFLICT");
+  assert.equal(conflict.jobId, first.jobId);
 
   ctx.finishTurns();
   const waited = await waitingRetry;

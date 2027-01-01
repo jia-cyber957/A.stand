@@ -1,6 +1,6 @@
-# A.stand v2 — AI Agent Installation & Onboarding Playbook
+# A.stand — AI Agent Installation & Onboarding Playbook
 
-> **Audience:** AI agents (Antigravity, Claude Code, Cursor, Codex, Windsurf, or any MCP-capable coding agent) asked by a user to install, connect, configure, or troubleshoot **A.stand v2**.
+> **Audience:** AI agents (Antigravity, Claude Code, Cursor, Codex, Windsurf, or any MCP-capable coding agent) asked by a user to install, connect, configure, or troubleshoot **A.stand**.
 >
 > **Golden Rule:** Never silently install global packages, upgrade system Node.js, mutate external CLI configuration, invent tokens, or enable autonomous delegation without explaining the option and getting the user's confirmation first.
 >
@@ -10,7 +10,7 @@
 
 ## Project facts you can rely on
 
-- **Product:** A.stand v2 — one resident desktop console plus a local HTTP daemon that brokers persistent, isolated subagents for any MCP host.
+- **Product:** A.stand — one resident desktop console plus a local HTTP daemon that brokers persistent, isolated subagents for any MCP host.
 - **Daemon endpoint:** `http://127.0.0.1:3426` (loopback only; default port `3426`; supports `--port 0` for ephemeral test ports and `--data-dir` / `ASTAND_DATA_DIR` for isolated data directories).
 - **MCP endpoint:** `http://127.0.0.1:3426/mcp` (Streamable HTTP, per-upstream bearer token).
 - **stdio fallback:** `dist/stdio-bridge.mjs` (a client-side proxy; it never stops the daemon).
@@ -22,7 +22,7 @@
 - **Wake modes (2):** `terminal_doorbell` (Mode A: Antigravity / Claude Code with Async Background Mode ON — async `ask` returns `jobId` + zero-token `wait-job.mjs` doorbell) and `mcp_long_poll` (Mode B: other MCP hosts or async OFF — bounded wait up to 120s or `waitSec: 0` + `agent_relay_poll`; no automatic background wakeup promised).
 - **Roles:** `oracle` (白泽) and `hephaestus` (祝融) both default to `workspace-write` with a per-directory write mutex; explicit `sandbox: "read-only"` is available for strict read-only runs.
 - **Supported downstream CLIs (21 official presets + extensible):** 3 built-in engines (Codex CLI `app-server`, Claude Code `stream-json`, DeepSeek Harness `dsh` ACP) and 18 official presets: OpenCode, Qoder (`qoder-cn`), Qoder Global, MiniMax Code, Kimi Code, JetBrains Junie, AWS Kiro CLI, Huawei Cloud CodeArts (headless), CodeBuddy CLI, Qwen Code, Gemini CLI, Cursor CLI, Doubao CLI, Google Antigravity CLI (`agy acp`, ACP via the universal ACP driver), GitHub Copilot CLI, Amp CLI (headless), Grok CLI, and Xiaomi MiMo CLI. Protocol totals: 1 `app-server`, 1 `stream-json`, 17 ACP, 2 `headless`. Plus custom ACP/headless CLI descriptors and OpenAI-compatible API channels.
-- **Build note:** v2 uses `npm run build` and connects over `/mcp` or `dist/stdio-bridge.mjs`; retired legacy plugin install/uninstall npm scripts are gone.
+- **Build note:** A.stand uses `npm run build` and connects over `/mcp` or `dist/stdio-bridge.mjs`; retired legacy plugin install/uninstall npm scripts are gone.
 - **Runtime:** Node.js `>= 20`; Node.js `>= 24.9.0` when using DeepSeek Harness (`dsh`) with API-key/proxy models.
 - **License:** Apache License 2.0.
 - **Security invariants:** loopback-only bind; secrets in private `secrets.json` (`0600`) and local encrypted plugin vault; zero downstream CLI runtime config mutation during execution; master hard switch default OFF.

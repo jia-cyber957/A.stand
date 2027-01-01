@@ -2,7 +2,7 @@
   <img src="./plugin/assets/logo.png?v=2" width="112" alt="A.stand" />
 </p>
 
-<h1 align="center">A.stand <sup>v2</sup></h1>
+<h1 align="center">A.stand</h1>
 
 <p align="center">
   <strong>Turn 21 official local AI coding CLI presets into persistent, isolated subagents for 8 upstream MCP hosts</strong><br/>
@@ -23,7 +23,7 @@
 > **Fastest install: let your AI do it.**
 > Paste this into **Antigravity, Claude Code, Cursor, Codex**, or any MCP host:
 > ```text
-> Read AGENT_INSTALL.md at https://github.com/jia-cyber957/A.stand, install and launch A.stand v2, connect my current MCP client, and walk me through configuring model providers and priority queues.
+> Read AGENT_INSTALL.md at https://github.com/jia-cyber957/A.stand, install and launch A.stand, connect my current MCP client, and walk me through configuring model providers and priority queues.
 > ```
 > It follows [AGENT_INSTALL.md](./AGENT_INSTALL.md) step by step: read-only probe, build/launch, MCP wiring, rules and Skill placement, then asks for your confirmation before any sensitive action.
 
@@ -31,7 +31,7 @@
 
 ## What problem does it solve?
 
-A.stand v2 is **one resident desktop console plus a local HTTP daemon** (loopback only, default `127.0.0.1:3426`). It turns the official AI coding CLIs already installed and signed in on your machine into persistent subagents that **any MCP host** can call:
+A.stand is **one resident desktop console plus a local HTTP daemon** (loopback only, default `127.0.0.1:3426`). It turns the official AI coding CLIs already installed and signed in on your machine into persistent subagents that **any MCP host** can call:
 
 - **Keeps the Lead context clean**: a subagent may read dozens of files and accumulate 200K+ tokens of tool output inside its own process; the Lead Agent receives only a concise **1–3K summary**, so the main conversation stays crisp and fast.
 - **Real cache, never estimated**: follow-ups on the same task reuse the explicit `sessionId` across restarts; measured **95%–99.8% Prompt Cache** hit rates come from genuine upstream billing counters (Codex, DeepSeek, Anthropic, `dsh` projection cache and compressed session logs).
@@ -46,38 +46,38 @@ A.stand v2 is **one resident desktop console plus a local HTTP daemon** (loopbac
 
 ### Model Providers: 3-group layout, shared quota marks, and API channels
 
-![A.stand v2 Model Providers: queue-in-use, signed-in grouped by quota availability, not-signed-in group, API channels, and bottom-left shared quota widget](docs/screenshots/v2-providers.png)
+![A.stand Model Providers: queue-in-use, signed-in grouped by quota availability, not-signed-in group, API channels, and bottom-left shared quota widget](docs/screenshots/v2-providers.png)
 
 The CLI area groups engines into **In queue (`队列在用`)**, **Signed in (`已登录`)** — split into cards with live quota readings and cards without a quota API above a divider — and **Not signed in (`未登录`)**, with OpenAI-compatible API channels below. Cards use circular 4-mode quota marks, source badges (`Native` / `Plugin`), multi-account slots (`主` / `备1`), and single-CLI model counts that open the CLI detail modal (model whitelist + single-CLI **Refresh models**). The bottom-left sidebar shows the shared queue quota widget.
 
 ### Minimalist Plugins list + credential-driven management drawer
 
-![A.stand v2 Plugins: minimalist local plugin list with status pills and open management drawer](docs/screenshots/v2-plugins.png)
+![A.stand Plugins: minimalist local plugin list with status pills and open management drawer](docs/screenshots/v2-plugins.png)
 
 Plugins load locally only and feed quota into Providers, the sidebar footer, and the tray popover. The single-row list shows only identity, source badge, status pill, and switch; clicking a row opens a right-hand **management drawer** for OAuth/browser authorization, domain-scoped encrypted credentials, `.info` import, test, and bound-folder sync. Permission grants are bound to the exact reviewed package digest and permission fingerprint.
 
 ### Roles & Queues: both roles can write, strategy bar, and tier controls
 
-![A.stand v2 Roles & Queues: strategy bar, Oracle and Hephaestus priority queues with tiers and quotas](docs/screenshots/v2-roles.png)
+![A.stand Roles & Queues: strategy bar, Oracle and Hephaestus priority queues with tiers and quotas](docs/screenshots/v2-roles.png)
 
-Pick **Balanced (`均衡主力`)**, **Max quality (`全线顶配`)**, **Free first (`免费优先`)**, or a custom strategy from the strategy bar. Each model row carries T1–T4 tiers, pinned account slots, cooldown display, and its circular quota widget. Per-entry concurrency limits and an optional low-memory protection switch (`memoryProtectionEnabled`, default OFF) sit on top of an adaptive hardware concurrency budget.
+Pick **Balanced (`均衡主力`)**, **Max quality (`全线顶配`)**, **Free first (`免费优先`)**, or a custom strategy from the strategy bar. Each model row carries T1–T4 tiers, pinned account slots, cooldown display, and its circular quota widget. A clean **3-layer concurrency model** (global `maxConcurrency` + `defaultEntryConcurrency` default `2` + cross-role shared entry overrides) pairs with a bounded FIFO (20) queue and an optional low-memory protection switch (`memoryProtectionEnabled`, default OFF).
 
 ### Live Activity: project-grouped tasks, real cache %, privacy mask
 
-![A.stand v2 Live Activity: project-grouped task rail, collapsible tool steps, 97.3% real cache, final Markdown reply and privacy mask](docs/screenshots/v2-activity.png)
+![A.stand Live Activity: project-grouped task rail, collapsible tool steps, 97.3% real cache, final Markdown reply and privacy mask](docs/screenshots/v2-activity.png)
 
 The left rail groups jobs objectively by project directory + upstream client. The right stream shows role, model route, real **Prompt Cache %** (from upstream counters, e.g. `97.3%`), collapsible step groups (`Edited N files · Ran N commands`), and the final Markdown answer. The topbar **Mask (`已打码`)** toggle blurs/masks accounts, keys, and base URLs for safe sharing.
 
 ### Connected Upstreams: 8 host descriptors + HTTP / stdio MCP
 
-![A.stand v2 Connected Upstreams: connected MCP clients, lead-tier controls, and one-click local host setup cards](docs/screenshots/v2-clients.png)
+![A.stand Connected Upstreams: connected MCP clients, lead-tier controls, and one-click local host setup cards](docs/screenshots/v2-clients.png)
 
 Create per-upstream token slots with **Strong / Normal lead (`强主脑` / `普通主脑`)** capability pills and copy the one-click AI setup prompt. Below, the **One-click local AI host setup (`本机 AI 宿主一键适配`)** section runs read-only discovery over the 8 built-in host descriptors with explicit **Configure / Update / Remove safely / Prompt fallback** buttons — conflicts are never auto-overwritten.
 
 ### Windows tray quota popover: the exact same shared widget
 
 <p align="center">
-  <img src="docs/screenshots/v2-tray.png" width="380" alt="A.stand v2 Tray popover: global dispatch switch, shared 4-slot queue quota widget, running tasks" />
+  <img src="docs/screenshots/v2-tray.png" width="380" alt="A.stand Tray popover: global dispatch switch, shared 4-slot queue quota widget, running tasks" />
 </p>
 
 The tray popover (`/?view=tray-popover` in the shell) reuses the exact same quota widget renderer, in-queue filtering, account+region dedupe, privacy masking, and theme behavior as the main window's bottom-left sidebar. In the desktop shell it is a compact `360px` card above the tray icon.
@@ -119,7 +119,7 @@ Packaging requires a local Rust/Cargo toolchain and WebView2. Double-click `a-st
 - Windows 10/11 with WebView2 for the tray bundle.
 - At least one installed and signed-in official CLI, or one OpenAI-compatible API channel.
 
-> **No separate legacy plugin installer is needed in v2.** Any MCP host connects directly to the local daemon over Streamable HTTP or the bundled stdio bridge, or uses the console's built-in host wiring flows.
+> **No separate legacy plugin installer is needed.** Any MCP host connects directly to the local daemon over Streamable HTTP or the bundled stdio bridge, or uses the console's built-in host wiring flows.
 
 ### Step 2: Connect your upstream MCP host
 
@@ -135,7 +135,7 @@ The wiring flow is host-agnostic: every client uses the same AI setup prompt to 
 **Controlled host discovery, setup, and wake modes**
 
 - **Read-only discovery & conflict safety**: host inspection reports `missing` / `configured` / `outdated` / `conflict` without writing. Explicit **Configure / Update** writes only the `a-stand` MCP entry, the `<!-- a-stand:start --> ... <!-- a-stand:end -->` marked rules block, and `skills/a-stand/`, with file backups and atomic writes. Foreign or malformed entries trigger `conflict` and are never overwritten.
-- **Two unified wake modes**: **Mode A `terminal_doorbell`** applies to doorbell-capable hosts (Antigravity / Claude Code) when Async Background Mode is ON — `agent_relay_ask` without `waitSec` launches asynchronously and returns a zero-token `wait-job.mjs` doorbell command that wakes the host conversation on completion. **Mode B `mcp_long_poll`** applies to all other MCP hosts (including Codex, Cursor, Windsurf, WorkBuddy) or whenever async mode is OFF — omitted `waitSec` defaults to a bounded long-poll (up to 120s), or use `waitSec: 0` + `agent_relay_poll` with no promise of automatic background wakeup. Explicit per-slot override > async-off > doorbell capability.
+- **Two unified wake modes**: server-side wake grouping is locked to `batch`. **Mode A `terminal_doorbell`** applies to doorbell-capable hosts (Antigravity / Claude Code) when Async Background Mode is ON — `agent_relay_ask` without `waitSec` launches asynchronously and returns a zero-token `wait-job.mjs` doorbell command that wakes the host conversation on completion. **Mode B `mcp_long_poll`** applies to all other MCP hosts (including Codex, Cursor, Windsurf, WorkBuddy) or whenever async mode is OFF — omitted `waitSec` defaults to a bounded long-poll (`120s` default, extendable up to `800s` for long-timeout hosts with anti-duplicate-dispatch guidance), or use `waitSec: 0` + `agent_relay_poll` with no promise of automatic background wakeup. Explicit per-slot override > async-off > doorbell capability.
 
 **Manual config: Streamable HTTP**
 
@@ -186,7 +186,7 @@ Equivalent MCP config:
 
 ### Step 3: Configure model providers
 
-A.stand v2 supports **21 official local AI coding CLI presets**: **3 built-in engines** plus **18 official presets** (protocol breakdown across all 21: 1 `app-server`, 1 `stream-json`, 17 ACP, 2 `headless`), plus custom ACP / headless CLIs and OpenAI-compatible API channels.
+A.stand supports **21 official local AI coding CLI presets**: **3 built-in engines** plus **18 official presets** (protocol breakdown across all 21: 1 `app-server`, 1 `stream-json`, 17 ACP, 2 `headless`), plus custom ACP / headless CLIs and OpenAI-compatible API channels.
 
 | CLI / channel | Protocol / container | Command / typical sign-in |
 | :--- | :--- | :--- |
@@ -206,7 +206,7 @@ A.stand v2 supports **21 official local AI coding CLI presets**: **3 built-in en
 | **Qwen Code** | ACP | `qwen` |
 | **Gemini CLI** | ACP | `gemini` |
 | **Cursor CLI** | ACP | `cursor-agent login` |
-| **Doubao CLI** | ACP (`doubao acp serve`) | `doubao login --qr=png` |
+| **Doubao CLI** | ACP (`doubao acp serve`, soft read-only) | `doubao login --qr=png` |
 | **GitHub Copilot CLI** | ACP | `npm install -g @github/copilot` → `copilot login` |
 | **Amp CLI** | Headless (`amp -x`) | `npm install -g @sourcegraph/amp` → `amp login` |
 | **Grok CLI** | ACP (`grok agent stdio`) | Official installer → `grok login` |
@@ -225,9 +225,9 @@ A.stand v2 supports **21 official local AI coding CLI presets**: **3 built-in en
 
 **Roles, queues, failover, and process budget**
 
-- **Oracle (`白泽`)** and **Hephaestus (`祝融`)** both default to `workspace-write` with a per-directory write mutex. Optional Git worktree parallelism (`astand/<jobId>` branches) lets independent writers run in parallel on non-overlapping file sets. `read-only` sandbox is available explicitly and tightens resumed jobs.
+- **Oracle (`白泽`)** and **Hephaestus (`祝融`)** both default to `workspace-write` with a per-directory write mutex. Optional Git worktree parallelism (`astand/<jobId>` branches) lets independent writers run in parallel on non-overlapping file sets, and terminal-state managed worktrees under `~/.astand/worktrees/` older than 24h are cleaned up automatically in the background. `read-only` sandbox is available explicitly and tightens resumed jobs.
 - **Queue progression vs. tier API fallback — strictly separated**: same-model multi-account rotation handles confirmed hard limits without changing model quality. Fresh, non-pinned turns without side effects may progress down the role queue to the next healthy entry (`autoFallbackOnLimit`) when the current model is unavailable or fails before execution; fixed sessions, side-effecting turns, and Codex native review never cross models. Separately, user-configured **T1/T2/T3 tier API fallbacks** (`apiFallbacks`) trigger only on confirmed quota/limit evidence — T4, 401/auth failures, manual cooldowns, and plugin estimates never trigger tier API fallback, and `fallbackChain` records which path ran.
-- **Adaptive process budget & OS memory watermark guard**: global concurrency defaults to `min(logical CPUs, floor(total RAM / 3))` clamped to `[1, 12]` (hard limit `1–16`). Per-entry concurrency (`cliConcurrencyLimits` keyed by queue entry) throttles individual model rows rather than lumping all models of a CLI together. Long-lived CLI processes share a **dual-lane pool**: a `business` lane for real jobs and an isolated `probe` lane for model/quota probes (probes never evict business slots). A zero-subprocess OS memory watermark guard samples every 15s (`green` / `yellow` / `red`); yellow/red defers background probes and red blocks heavy new spawns. Low-memory protection toggle `memoryProtectionEnabled` is **default OFF**, and local resource/budget faults (`SYSTEM_MEMORY_PRESSURE`, `PROCESS_BUDGET_BUSY`) never count toward model failure cooldowns or circuit breakers.
+- **3-layer concurrency, bounded FIFO queue & OS memory watermark guard**: global concurrency defaults to `min(logical CPUs, floor(total RAM / 3))` clamped to `[1, 12]` (hard limit `1–16`), combined with `defaultEntryConcurrency` (default `2`) and cross-role shared per-entry overrides (`cliConcurrencyLimits`, with per-strategy concurrency removed). Status exposes live `freeSlots`, and overflow dispatches queue in a bounded FIFO (20) buffer for automatic promotion as slots open. Long-lived CLI processes share a **dual-lane pool** (`business` vs. isolated `probe` lane). A zero-subprocess OS memory watermark guard samples every 15s (`green` / `yellow` / `red`); low-memory protection toggle `memoryProtectionEnabled` is **default OFF**, and local resource/budget faults (`SYSTEM_MEMORY_PRESSURE`, `PROCESS_BUDGET_BUSY`) never count toward model failure cooldowns or circuit breakers.
 - **Multi-window isolation & hardened resume**: each MCP HTTP session carries `mcpSessionId` to isolate idempotency keys, `status.activeJobs` attribution, and implicit `interrupt`/`steer` scope across windows sharing one `clientId` (`poll`/`recover`/`ack` also enforce `clientId` ownership). Jobs register atomically after initial status persistence (`admission.mjs`). On `resumeJobId`, the effective sandbox is the **strictest intersection** of checkpoint sandbox, explicit `sandbox` input, and current global authorization; only built-in Codex can tighten sandbox via `thread/resume` — all other engines reject unsupported downgrades **before dispatch** with `unsafe_resume` (`[RESUME_SANDBOX_UNSUPPORTED]`), leaving the checkpoint untouched. Versioned **`result_ack`** receipts track the exact `outputVersion` read by the Lead and are strictly separate from **`user_accept`** (idempotent user approval).
 
 ### Step 4: MCP tools, Skills & Plugins
@@ -262,7 +262,7 @@ MCP deliberately never exposes CLI installation, account deletion, or plaintext 
 **Minimalist Plugins (`插件`) & credential-driven management**
 
 - **Local-only list & simple imports**: `已启用 X / 共 Y 个 · 仅本地加载`. Import a local plugin **folder or `.zip` package**, bind to a local source folder for one-click **Sync (`同步本地目录` / `立即同步`)**, or click a row's toggle to enable/disable. Status pills report exactly what the credential state requires (`已就绪`, `自动复用 CLI`, `可选凭据`, `需浏览器授权`, `需配置凭据`, `需允许本地签名`, `需登录 CLI`, `未启用`, `读取异常`).
-- **Management drawer**: shows status, source, allowed-domain whitelist, and linked accounts (privacy-masked), then credential controls tailored to the plugin's declared manifest: browser OAuth (`authorizationOptions`, with the host storing credentials in the local encrypted vault and injecting headers by domain whitelist so the plugin worker never touches raw tokens) or manual credential slots (with `.info` import and domain-scoped or `localSign` hints), plus Test, Sync now, and Uninstall.
+- **Management drawer**: shows status, source, allowed-domain whitelist, and linked accounts (privacy-masked), with **multi-account credential anchoring** and automatic native CLI account matching so accounts never overwrite each other. Credential controls follow the plugin's declared manifest: browser OAuth (`authorizationOptions`, with the host storing credentials in the local encrypted vault and injecting headers by domain whitelist so the plugin worker never touches raw tokens) or manual credential slots (with `.info` import and domain-scoped or `localSign` hints), plus Test, Sync now, and Uninstall.
 - **Reviewed-byte permission grants**: preview computes a package `digest` and permission fingerprint bound to a short-lived `previewToken`. Installation and directory sync re-read the package and refuse to proceed if either changed since review (`Plugin source changed since review`); special capabilities (`localSign`, cross-CLI access) and permission increases require explicit `confirmedSpecial` approval. Credentials live in a local encrypted store, never in `settings.json` or MCP payloads.
 
 ---
@@ -275,7 +275,7 @@ or any MCP client (Streamable HTTP  http://127.0.0.1:3426/mcp, or stdio bridge)
   │  per-upstream Bearer token · per-session mcpSessionId attribution
   ▼
 A.stand resident daemon (binds to 127.0.0.1 only)
-  ├── Desktop console (Tauri 2 tray + WebView2 / browser) + shared quota widget (sidebar = tray)
+  ├── Desktop console (Tauri 2 tray + React 19 / TypeScript / Vite 6 offline bundle) + shared quota widget (sidebar = tray)
   ├── 7 MCP tools: 3 core (ask w/ mode=review, poll, session) + 4 controlled management
   ├── Unified upstream contract (read-only discovery · controlled setup · 2 wake modes)
   ├── Orchestrator (admission & write mutex · queues/cooldowns · separate T1–T3 API fallback · doorbell · recovery)
@@ -310,7 +310,7 @@ node scripts/check-adapters.mjs
 # 7-tool MCP surface, review fold-in, whitelist and redaction regression (in-process, port 0, 30s watchdog)
 node --test scripts/test-mcp-7-tools.mjs
 
-# v2 daemon / multi-CLI / recovery E2E
+# daemon / multi-CLI / recovery E2E
 npm run test:v2
 
 # Protocol contract check

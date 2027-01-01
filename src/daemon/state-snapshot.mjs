@@ -11,8 +11,28 @@ export function jobSummary(job) {
 
 export function lightDashboard(dashboard) {
   const { sessions, recentJobs, telemetry, receipts, ...light } = dashboard;
-  return { ...light, extensions: extensionSummary(dashboard.extensions), activeJobs: (light.activeJobs || []).map(jobSummary),
-    interruptedJobs: (light.interruptedJobs || []).map(jobSummary).slice(0, 20) };
+  const activeJobs = (light.activeJobs || []).map(jobSummary);
+  const runningCount = light.runningCount ?? activeJobs.filter((j) => j.status === 'running').length;
+  const queuedCount = light.queuedCount ?? activeJobs.filter((j) => j.status === 'queued').length;
+  const maxConcurrency = light.settings?.maxConcurrency || 1;
+  const freeSlots = light.freeSlots ?? Math.max(0, maxConcurrency - runningCount);
+  const queueLimit = light.queueLimit ?? 20;
+  return {
+    ...light,
+    runningCount,
+    queuedCount,
+    freeSlots,
+    queueLimit,
+    limits: {
+      freeSlots,
+      defaultEntryConcurrency: light.limits?.defaultEntryConcurrency ?? light.settings?.defaultEntryConcurrency ?? 2,
+      queuedCount,
+      queueLimit,
+      ...(light.limits || {}),
+    },
+    extensions: extensionSummary(dashboard.extensions), activeJobs,
+    interruptedJobs: (light.interruptedJobs || []).map(jobSummary).slice(0, 20),
+  };
 }
 
 export function extensionSummary(extensions) {

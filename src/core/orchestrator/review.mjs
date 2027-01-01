@@ -267,6 +267,7 @@ export function createReviewMethods(ops) {
                 ).catch(() => {});
               }
               job.resolvedModel = res.resolvedModel || model.name;
+              job.modelDisplayName = ops(this).formatJobModelDisplay(job);
               job.appliedEffort = res.appliedEffort || "";
               job.reused = Boolean(res.reused);
               job.resumedFromDisk = Boolean(res.resumedFromDisk);
@@ -285,7 +286,7 @@ export function createReviewMethods(ops) {
                   engine: engineId,
               modelId:model.id, queueKey:model.queueKey,
                   profileId: job.quotaTarget.profileId,
-                  modelDisplayName: model.name,
+                  modelDisplayName: job.modelDisplayName,
                   resolvedModel: res.resolvedModel,
                   effort: reviewEffort,
                   title: explicitTitle || existing?.title || sessionTitle,

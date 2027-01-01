@@ -86,8 +86,9 @@ export class UniversalAcpEngine {
   }
   async #configureSession(state, sessionId, { sandbox, model, effort, reasoningMode, signal, reasoning }) {
     const protectedMode=sandbox==="read-only";
+    const softReadOnly = protectedMode && this.descriptor.capabilities?.readOnlySoftFallback === true;
     const declaredMode = String(this.descriptor.readOnlyMode || "").trim();
-    if (protectedMode && !ENFORCED_READ_ONLY_MODES.has(declaredMode.toLowerCase())) {
+    if (protectedMode && !softReadOnly && !ENFORCED_READ_ONLY_MODES.has(declaredMode.toLowerCase())) {
       throw readOnlyModeRejectedError(this.id, declaredMode, new Error(
         `descriptor declares readOnlyMode "${declaredMode || "(empty)"}", which is not an enforced read-only mode`
       ));
@@ -96,7 +97,15 @@ export class UniversalAcpEngine {
       .some((option) => option?.id === "mode" || option?.category === "mode");
     const mode = protectedMode ? declaredMode : this.descriptor.writeMode || "build";
     let setModeApplied = false, setModeError = null;
-    if (mode) {
+    if (softReadOnly) {
+      // Soft read-only engines (Doubao) accept session/set_mode("plan") but advertise no
+      // "mode" config option. Never send set_config_option(mode), and never grant a terminal:
+      // fail-closed permission checks run via state.sessionRoles = "read-only".
+      try {
+        await state.request("session/set_mode", { sessionId, modeId: declaredMode || "plan" }, 10_000);
+      } catch {}
+      state.readOnlyModes.delete(sessionId);
+    } else if (mode) {
       try {
         await state.request("session/set_mode", { sessionId, modeId: mode }, 10_000);
         setModeApplied = true;
@@ -164,7 +173,7 @@ export class UniversalAcpEngine {
     const attempts = [];
     // set_mode already applied `mode`: only resend it as a config option when the engine
     // advertises one, or try the config option as a fallback when set_mode did not take effect.
-    if (mode && (!setModeApplied || declaresModeOption())) attempts.push(["mode", mode]);
+    if (mode && !softReadOnly && (!setModeApplied || declaresModeOption())) attempts.push(["mode", mode]);
     if (sandbox === "danger-full-access") attempts.push(["permissionMode", "bypassPermissions"]);
     for (const [configId, value] of attempts) {
       try {
@@ -175,11 +184,19 @@ export class UniversalAcpEngine {
         }
       } catch (err) {
 
-        if (protectedMode && configId === "mode") throw readOnlyModeRejectedError(this.id, value, err);
+        if (protectedMode && configId === "mode") {
+          const cause = setModeError
+            ? Object.assign(new Error(
+                `set_mode failed: ${setModeError?.message || setModeError}; ` +
+                `set_config_option(mode) fallback failed: ${err?.message || err}`
+              ), { setModeError, configError: err })
+            : err;
+          throw readOnlyModeRejectedError(this.id, value, cause);
+        }
         if (signal?.aborted || (reasoningMode !== "omit" && isUnsupportedReasoning(err))) throw err;
       }
     }
-    if (protectedMode && !setModeApplied) {
+    if (protectedMode && !softReadOnly && !setModeApplied) {
       throw readOnlyModeRejectedError(this.id, mode, setModeError || new Error("no enforced read-only mode was applied"));
     }
     return appliedEffort;

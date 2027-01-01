@@ -3,7 +3,7 @@
  *
  * Covers:
  *   1. #76: Per-queue-entry concurrency bucketing (multiple models on same CLI/account run concurrently).
- *   2. #76: Same queue entry is still strictly capped by maxConcurrencyPerCli.
+ *   2. #76: Same queue entry is still strictly capped by defaultEntryConcurrency / cliConcurrencyLimits.
  *   3. #77: Global memoryProtectionEnabled toggle (default OFF), real rotation-proxy immunity to
  *           SYSTEM_MEMORY_PRESSURE / local resource faults (no circuit_open / failStreak), and
  *           loadCooldowns auto-cleanup of stale SYSTEM_MEMORY_PRESSURE circuit_open records.
@@ -59,15 +59,7 @@ function deferred() {
 test("#76 multiple models on the same CLI / same channel run concurrently while same entry stays capped", { timeout: TIMEOUT }, async (t) => {
   const dir = tempData(t, "astand-76-");
   const store = new RelayStore(path.join(dir, "data"));
-  store.updateTopSettings({ maxConcurrency: 8 });
-  store.settings = {
-    ...store.settings,
-    smartStrategies: store.settings.smartStrategies.map((strategy) => ({
-      ...strategy,
-      maxConcurrencyPerCliEnabled: true,
-      maxConcurrencyPerCli: 1,
-    })),
-  };
+  store.updateTopSettings({ maxConcurrency: 8, defaultEntryConcurrency: 1 });
 
   // Same CLI (deepseek-harness), same custom API channel, two distinct queue entries.
   const dshEntryA = {
@@ -359,12 +351,8 @@ test("#78 multi-window shared clientId concurrent dispatch isolates receipts/ide
     asyncBackgroundMode: true,
     roles: { oracle: { queue: [CODEX] }, hephaestus: { queue: [CODEX] } },
   });
-  // Disable per-entry cap so 3 concurrent windows on same model run in parallel.
-  store.settings.smartStrategies = store.settings.smartStrategies.map((s) => ({
-    ...s,
-    maxConcurrencyPerCliEnabled: false,
-  }));
-  store.saveSettings();
+  // Raise per-entry cap so 3 concurrent windows on same model run in parallel.
+  store.updateTopSettings({ defaultEntryConcurrency: 4 });
 
   const gates = new Map();
   relay.engines.codex.runTurn = async ({ prompt, onSessionReady }) => {

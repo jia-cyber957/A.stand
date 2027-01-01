@@ -27,7 +27,7 @@ function tempData(t) {
 
 const BUILTIN_IDS = ["max_quality", "balanced", "free_first"];
 
-test("#47 built-ins are exactly 3 with dual dispatch controls; legacy 5 ids migrate and customs survive", { timeout: 8000 }, (t) => {
+test("#47 built-ins are exactly 3 with wakeupMode only (per-CLI strategy caps removed); legacy 5 ids migrate and customs survive", { timeout: 8000 }, (t) => {
   const dir = tempData(t);
   let store = new RelayStore(dir);
   assert.deepEqual(store.settings.smartStrategies.map(({ id }) => id), BUILTIN_IDS);
@@ -35,8 +35,8 @@ test("#47 built-ins are exactly 3 with dual dispatch controls; legacy 5 ids migr
   assert.equal(store.settings.activeStrategyId, "balanced", "balanced is the default active strategy");
   for (const s of store.settings.smartStrategies) {
     assert.equal(s.wakeupMode, "batch");
-    assert.equal(typeof s.maxConcurrencyPerCliEnabled, "boolean");
-    assert.ok([1, 2, 3].includes(s.maxConcurrencyPerCli), `concurrency in 1..3 for ${s.id}`);
+    assert.equal("maxConcurrencyPerCliEnabled" in s, false);
+    assert.equal("maxConcurrencyPerCli" in s, false);
   }
 
   // Legacy file: old 5 built-ins (quality edited by the user) + one custom, active=quality.
@@ -60,39 +60,46 @@ test("#47 built-ins are exactly 3 with dual dispatch controls; legacy 5 ids migr
   assert.equal(migrated.prompt, "my quality prompt");
   const custom = store.settings.smartStrategies.find(({ id }) => id === customId);
   assert.equal(custom.wakeupMode, "individual");
-  assert.equal(custom.maxConcurrencyPerCliEnabled, true);
-  assert.equal(custom.maxConcurrencyPerCli, 1, "0 is never legal — clamped up to 1");
+  assert.equal("maxConcurrencyPerCliEnabled" in custom, false, "legacy maxConcurrencyPerCliEnabled stripped on load");
+  assert.equal("maxConcurrencyPerCli" in custom, false, "legacy maxConcurrencyPerCli stripped on load");
 });
 
-test("#47 dual controls persist, retain custom positive per-CLI values, restore defaults, and deleting the active custom falls back to balanced", { timeout: 8000 }, (t) => {
+test("#47 wakeupMode persists, legacy maxConcurrencyPerCli payloads are silently ignored, restore defaults, and deleting active custom falls back to balanced", { timeout: 8000 }, (t) => {
   const dir = tempData(t);
   let store = new RelayStore(dir);
-  for (const value of [0, -1, 1.5, null, "1e3", Number.MAX_SAFE_INTEGER + 1]) {
-    assert.throws(() => store.updateTopSettings({ strategy: {
-      op: "create", name: "并发策略", maxConcurrencyPerCliEnabled: true, maxConcurrencyPerCli: value,
-    } }), /positive integer/);
-    assert.equal(store.settings.smartStrategies.length, 3);
+  for (const [index, value] of [0, -1, 1.5, null, "1e3", Number.MAX_SAFE_INTEGER + 1].entries()) {
+    assert.doesNotThrow(() => store.updateTopSettings({ strategy: {
+      op: "create", name: "旧参数策略 " + index, maxConcurrencyPerCliEnabled: true, maxConcurrencyPerCli: value,
+    } }), "legacy maxConcurrencyPerCli value must be silently ignored, never HTTP 400");
   }
+  for (const row of store.settings.smartStrategies) {
+    assert.equal("maxConcurrencyPerCli" in row, false);
+    assert.equal("maxConcurrencyPerCliEnabled" in row, false);
+  }
+  for (const row of [...store.settings.smartStrategies].slice(3)) {
+    store.updateTopSettings({ strategy: { op: "delete", id: row.id } });
+  }
+  assert.equal(store.settings.smartStrategies.length, 3);
+
   store.updateTopSettings({ strategy: {
     op: "create", name: "并发策略", description: "d", prompt: "p",
     wakeupMode: "individual", maxConcurrencyPerCliEnabled: true, maxConcurrencyPerCli: 1,
   } });
   let created = store.settings.smartStrategies.find(({ name }) => name === "并发策略");
   assert.equal(created.wakeupMode, "individual");
-  assert.equal(created.maxConcurrencyPerCli, 1);
+  assert.equal("maxConcurrencyPerCli" in created, false);
 
   store.updateTopSettings({ strategy: {
     op: "edit", id: created.id, name: "并发策略", description: "d2", prompt: "p2",
     wakeupMode: "batch", maxConcurrencyPerCliEnabled: false, maxConcurrencyPerCli: 99,
   }, activeStrategyId: created.id });
   created = store.settings.smartStrategies.find(({ id }) => id === created.id);
-  assert.equal(created.maxConcurrencyPerCli, 99, "presets do not cap the custom value");
-  assert.equal(created.maxConcurrencyPerCliEnabled, false);
+  assert.equal(created.wakeupMode, "batch");
 
   store = new RelayStore(dir);
   const reopened = store.settings.smartStrategies.find(({ name }) => name === "并发策略");
   assert.equal(reopened.wakeupMode, "batch");
-  assert.equal(reopened.maxConcurrencyPerCli, 99);
+  assert.equal("maxConcurrencyPerCli" in reopened, false);
   assert.equal(store.settings.activeStrategyId, reopened.id);
 
   store.updateTopSettings({ strategy: {
@@ -103,8 +110,8 @@ test("#47 dual controls persist, retain custom positive per-CLI values, restore 
   const restored = store.settings.smartStrategies.find(({ id }) => id === "free_first");
   assert.equal(restored.name, "免费优先");
   assert.equal(restored.wakeupMode, "batch");
-  assert.equal(restored.maxConcurrencyPerCliEnabled, false);
-  assert.equal(restored.maxConcurrencyPerCli, 1);
+  assert.equal("maxConcurrencyPerCliEnabled" in restored, false);
+  assert.equal("maxConcurrencyPerCli" in restored, false);
 
   store.updateTopSettings({ strategy: { op: "delete", id: reopened.id } });
   assert.equal(store.settings.activeStrategyId, "balanced", "deleting the active custom falls back to balanced");
@@ -124,13 +131,14 @@ test("R1 + R2: all slots including defaults persist after every selection and re
     store = new RelayStore(dir);
     assert.deepEqual(ids(),expected);
   }
-  for (const value of [4,17,99]) {
+  for (const value of ["individual", "batch"]) {
     store.updateTopSettings({strategy:{op:"edit",id:expected[6],name:"Batch",
-      maxConcurrencyPerCliEnabled:true,maxConcurrencyPerCli:value}});
+      wakeupMode:value,maxConcurrencyPerCliEnabled:true,maxConcurrencyPerCli:value === "individual" ? 4 : 17}});
     store = new RelayStore(dir);
     const s = createStrategySnapshot(store,{items:[]}).activeStrategy;
-    assert.equal(s.maxConcurrencyPerCli,value);
-    assert.equal(s.maxConcurrencyPerCliEnabled,true);
+    assert.equal(s.wakeupMode, value);
+    assert.equal("maxConcurrencyPerCli" in s, false);
+    assert.equal("maxConcurrencyPerCliEnabled" in s, false);
   }
 });
 
@@ -196,7 +204,8 @@ test("#47 strategySync carries lead strength guidance per session tier", { timeo
   assert.match(strong.leadGuidance, /强主脑/);
   assert.match(strong.leadGuidance, /自主拆单/);
   assert.equal(strong.activeStrategy.wakeupMode, store.settings.smartStrategies[1].wakeupMode);
-  assert.ok([1, 2, 3].includes(strong.activeStrategy.maxConcurrencyPerCli));
+  assert.equal("maxConcurrencyPerCli" in strong.activeStrategy, false);
+  assert.equal("maxConcurrencyPerCliEnabled" in strong.activeStrategy, false);
 
   const normal = createStrategySnapshot(store, quotas, { leadTier: "normal" });
   assert.equal(normal.leadTier, "normal");
@@ -386,29 +395,26 @@ test("#47 roles page: overflow 更多 appears only when total strategies exceed 
   }
 });
 
-test("#47 strategy modal: dual dispatch controls present, no 0 button, disabled/enabled hints", { timeout: TIMEOUT }, () => {
+test("#47 strategy modal: wake-only dispatch control, concurrency controls completely removed", { timeout: TIMEOUT }, () => {
   const strategies = [builtinFixture("max_quality", "全线顶配"), builtinFixture("balanced", "均衡主力"), builtinFixture("free_first", "免费优先")];
   seedFrontend({ strategies });
   const base = { name: "均衡主力", description: "简介", prompt: "提示词" };
-  const offHtml = renderStrategyModal({ type: "strategy", id: "balanced", saving: false, draft: {
-    ...base, wakeupMode: "batch", maxConcurrencyPerCliEnabled: false, maxConcurrencyPerCli: 2,
+  const batchHtml = renderStrategyModal({ type: "strategy", id: "balanced", saving: false, draft: {
+    ...base, wakeupMode: "batch",
   } });
-  assert.match(offHtml, /调度控制/);
-  assert.match(offHtml, /id="strategy-custom-limit"[^>]*disabled/);
-  assert.match(offHtml, /多路唤醒方式/);
-  assert.match(offHtml, /成批统一/);
-  assert.match(offHtml, /逐个即时/);
-  assert.match(offHtml, /单队列条目最大并发/);
-  assert.match(offHtml, /已关闭，按下方提示词自由控制/);
-  assert.doesNotMatch(offHtml, /data-value="0"/, "concurrency 0 button must never render");
-  for (const n of [1, 2, 3]) assert.match(offHtml, new RegExp(`data-value="${n}"[^>]*disabled`), `concurrency ${n} disabled while off`);
+  assert.match(batchHtml, /strategy-wake-box/);
+  assert.match(batchHtml, /多路唤醒方式/);
+  assert.match(batchHtml, /data-action="strategy-wakeup" data-value="batch" aria-pressed="true"/);
+  assert.match(batchHtml, /成批统一/);
+  assert.match(batchHtml, /逐个即时/);
+  assert.match(batchHtml, /服务端锁定/);
+  assert.doesNotMatch(batchHtml, /strategy-custom-limit|strategy-concurrency|单队列条目最大并发|单 CLI 最大并发/);
 
-  const onHtml = renderStrategyModal({ type: "strategy", id: "balanced", saving: false, draft: {
-    ...base, wakeupMode: "individual", maxConcurrencyPerCliEnabled: true, maxConcurrencyPerCli: 2,
+  const indHtml = renderStrategyModal({ type: "strategy", id: "balanced", saving: false, draft: {
+    ...base, wakeupMode: "individual",
   } });
-  assert.match(onHtml, /每个队列模型条目最多同时跑 2 路/);
-  assert.match(onHtml, /data-action="strategy-concurrency" data-value="2" aria-pressed="true"/);
-  assert.doesNotMatch(onHtml, /data-value="0"/);
+  assert.match(indHtml, /data-action="strategy-wakeup" data-value="individual" aria-pressed="true"/);
+  assert.doesNotMatch(indHtml, /strategy-custom-limit|strategy-concurrency|单队列条目最大并发/);
 });
 
 test("#47 upstreams: outer card and drawer both render 强主脑/普通主脑 with pressed state", { timeout: TIMEOUT }, () => {

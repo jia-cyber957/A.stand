@@ -39,10 +39,14 @@ export function offeredFallback(store, native, rateLimitedProfile) {
 
 export function routeLabel(native, target) {
   const title = target.channelName || target.providerId || target.id;
+  const fromRaw = native.modelName || native.name || native.id || "";
+  const toRaw = target.modelName || target.name || target.id || "";
   return {
     channelName: native.tier + " 保底 · " + title,
-    fallbackChain: [{kind:"tier-api",tier:native.tier,fromEngine:native.engine,fromModelName:native.modelName || native.name,
-      fromModelId:native.id,toEngine:target.engine,toModelName:target.modelName,toModelId:target.id,channelId:target.channelId}],
+    fallbackChain: [{kind:"tier-api",tier:native.tier,fromEngine:native.engine,
+      fromModelName:native.displayName || native.name || fromRaw,fromRawModelName:fromRaw,
+      fromModelId:native.id,toEngine:target.engine,toModelName:target.displayName || target.name || toRaw,
+      toRawModelName:toRaw,toModelId:target.id,channelId:target.channelId}],
   };
 }
 

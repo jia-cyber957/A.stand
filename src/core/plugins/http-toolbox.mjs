@@ -3,6 +3,7 @@ import https from "node:https";
 import { BlockList, isIP } from "node:net";
 import { pluginError } from "./codes.mjs";
 import { isMiniMaxBrokerDestination, MINIMAX_BROKER_BINDINGS, MINIMAX_BROKER_PLUGIN_ID } from "./minimax-broker.mjs";
+import { parseAnchoredSlot } from "./account-anchors.mjs";
 
 const MAX_BODY = 512 * 1024;
 const MAX_REQUEST = 32 * 1024;
@@ -184,35 +185,37 @@ export function createPluginHttp(manifest, credentials, { lookup = dnsLookup, re
     if (headers.authorization) throw new Error("Choose one authorization header source");
     const requested = Array.isArray(options.credentialSlot) ? options.credentialSlot : [options.credentialSlot];
     if (!requested.length || requested.length > 4) throw new Error("Invalid plugin credential slot");
-    const slots = requested.map((slotId) => {
-      const slot = manifest.credentials.find(({ id }) => id === slotId);
-      if (!slot) throw new Error("Undeclared plugin credential slot");
+    const entries = requested.map((slotId) => {
+      if (typeof slotId !== "string") throw new Error("Undeclared plugin credential slot");
+      const anchored = parseAnchoredSlot(slotId);
+      const baseId = anchored ? anchored.baseSlot : slotId;
+      const slot = manifest.credentials.find(({ id }) => id === baseId);
+      if (!slot || (slotId.startsWith("acct:") && !anchored)) throw new Error("Undeclared plugin credential slot");
       const domains = Array.isArray(slot.domains) ? slot.domains : [];
-      // Fail closed: even an explicit empty `domains: []` must never allow credential injection.
+      // Anchored slots inherit the exact domain allowlist and domainScoped policy of <declaredSlot>.
       if (!domains.includes(hostname)) {
-        throw pluginError("domain_not_allowed", "Credential cannot be used with this domain", { slot: slot.id, host: hostname });
+        throw pluginError("domain_not_allowed", "Credential cannot be used with this domain", { slot: baseId, host: hostname });
       }
       // Host-held MiniMax broker slots have one fixed destination each, owned by the host.
-      // A manifest claiming the slot name (or a matching domain of its own) cannot move it.
       const brokerBinding = manifest.id === MINIMAX_BROKER_PLUGIN_ID ? MINIMAX_BROKER_BINDINGS[slot.id] : undefined;
       if (brokerBinding && !isMiniMaxBrokerDestination(slot.id, hostname)) {
         throw pluginError("domain_not_allowed", "Credential cannot be used with this domain", { slot: slot.id, host: hostname });
       }
-      return slot;
+      return { slot, slotName: anchored ? slotId : slot.id };
     });
     let expired;
-    for (const slot of slots) {
+    for (const { slot, slotName } of entries) {
       let raw;
-      try { raw = await credentials.get(manifest.id, slot.id); } catch { continue; }
+      try { raw = await credentials.get(manifest.id, slotName); } catch { continue; }
       if (!raw) continue;
       if (options.credentialMode === WORKBUDDY_CREDENTIAL_MODE) {
         const token = parseWorkBuddyCredential(raw);
         if (!token) continue;
         if (token.expiresAt > 0 && token.expiresAt <= Date.now()) {
-          expired ??= slot.id;
+          expired ??= slotName;
           continue;
         }
-        return { slot: slot.id, headers: {
+        return { slot: slotName, headers: {
           authorization: `Bearer ${token.accessToken}`,
           ...(token.uid ? { "x-user-id": token.uid } : {}),
           "x-domain": token.domain || hostname,
@@ -225,12 +228,12 @@ export function createPluginHttp(manifest, credentials, { lookup = dnsLookup, re
       if (options.credentialMode === COOKIE_CREDENTIAL_MODE) {
         const cookie = raw.trim().replace(/^cookie\s*:\s*/i, "").trim();
         if (!cookie || /[\r\n\u0000-\u001f\u007f]/.test(cookie)) continue;
-        return { slot: slot.id, headers: { cookie } };
+        return { slot: slotName, headers: { cookie } };
       }
-      return { slot: slot.id, headers: { authorization: `Bearer ${raw}` } };
+      return { slot: slotName, headers: { authorization: `Bearer ${raw}` } };
     }
     throw pluginError(expired ? "credential_expired" : "credential_missing", undefined,
-      { slot: expired ?? slots[0].id, host: hostname });
+      { slot: expired ?? entries[0].slotName, host: hostname });
   }
 
   async function run(value, options, signal) {

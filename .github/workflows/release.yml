@@ -1,3 +1,7 @@
+# Release tag convention: SemVer `vMAJOR.MINOR.PATCH` (for example `v2.1.0`), matching the exact
+# version in package.json, PLUGIN_VERSION (src/core/constants.mjs), desktop/src-tauri/tauri.conf.json,
+# desktop/src-tauri/Cargo.toml and desktop/src-tauri/Cargo.lock. Every release job runs
+# `node scripts/check-release-version.mjs` (with ASTAND_RELEASE_TAG) before packaging.
 name: Desktop release
 
 on:
@@ -6,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (for example, v2.0.0)
+        description: Existing release tag (for example, v2.1.0)
         required: true
         type: string
 
@@ -50,6 +54,10 @@ jobs:
           node-version: 24
           architecture: ${{ matrix.arch }}
           cache: npm
+
+      - name: Check release version and tag
+        timeout-minutes: 2
+        run: node scripts/check-release-version.mjs
 
       - name: Install Linux packaging dependencies
         if: runner.os == 'Linux'
@@ -109,6 +117,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Check release version and tag
+        timeout-minutes: 2
+        run: node scripts/check-release-version.mjs
 
       - uses: actions/download-artifact@v4
         with:

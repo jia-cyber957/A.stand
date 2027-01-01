@@ -1,7 +1,7 @@
 # A.stand 生效架构决策记录
 
 ## 2026-12-28 · 队列条目并发、低内存保护开关与单模型顺延边界（#76、#77、#78）
-- **#76 按队列条目计并发**：`maxConcurrencyPerCli`（保留原字段名兼容旧配置）与 `cliConcurrencyLimits` 统一按「角色与队列」中每个独立模型条目（`entry:<queueKey|id>`）计数，不再把同一 CLI 或渠道下的不同队列条目合并限流；`cliConcurrencyLimits` 仅识别独立条目键（`bucket.key` / `queueKey` / `modelId`），旧渠道/CLI 覆盖键（`channel:<id>` / `cli:<engine>` / `<engine>`）不再生效，未命中条目键时回落当前激活策略的 `maxConcurrencyPerCli`（开关开启且为正整数时）。
+- **#76 按队列条目计并发（2.1.0 升级为三层模型）**：`cliConcurrencyLimits` 统一按「角色与队列」中每个独立模型条目（`entry:<queueKey|id>`）跨角色共享计数，不再把同一 CLI 或渠道下的不同队列条目合并限流；旧渠道/CLI 覆盖键（`channel:<id>` / `cli:<engine>` / `<engine>`）不再生效。2.1.0 进一步将策略内并发配置移除，收敛为「全局 `maxConcurrency` + `defaultEntryConcurrency`（默认 2）+ 跨角色共享条目覆盖」三层模型，并配套 `freeSlots` 与有界 FIFO（20 条）满载排队。
 - **#77 低内存保护默认关闭 + 本地资源错免连坐 + 队列顺延修订**：新增默认关闭的全局设置 `memoryProtectionEnabled`（`false`），避免低内存机器默认 30ms 秒拒；所有本机资源/预算/金库故障（`SYSTEM_MEMORY_PRESSURE`、`PROCESS_BUDGET_BUSY` 等）在内/外层账号代理中一律豁免，绝不计入模型连败熔断或冷却；对 D11 做出受控修订——当 `autoFallbackOnLimit !== false` 且为全新非固定会话（未传 `sessionId`/`resumeJobId`、未观测到任何工具活动或输出副作用、非 Codex 原生 `review`）时，若当前模型不可用或在执行前真实失败，自动按「角色与队列」顺序向下顺延至下一个满足白名单、渠道启用、账号可用、非冷却、非升级与条目并发上限的健康备选；`autoFallbackOnLimit: false`、固定会话、显式指向已冷却模型、已产生副作用的轮次以及 Codex 原生审查仍严格保持原有不跨模边界。
 - **#78 多窗口共用 `clientId` 隔离**：每个 MCP HTTP 会话将独立 `mcpSessionId` 注入上下文，用于隔离同 `clientId` 多窗口的幂等键（`conversationId` 优先、`mcpSessionId` 兜底）、`status.activeJobs` 归属标记以及省略 `jobId` 的 `interrupt`/`steer` 作用域；`poll`/`recover`/`ack` 强制校验 `clientId` 归属防跨客户端读取；`asyncBackgroundMode` 异步回执显式提示通过 `agent_relay_poll`（或门铃）接回结果。
 
@@ -17,8 +17,8 @@
 - **决策**：守护进程暴露 `/mcp` Streamable HTTP（Bearer / `X-Astand-Token` 鉴权），同时附带零依赖 `dist/stdio-bridge.mjs` 将 `stdin/stdout` JSON-RPC 转发至同一 `/mcp` 端点；桥进程在 `stdin` EOF 时仅退出自身，绝不关闭守护进程。
 - **理由**：Antigravity、Codex CLI、Claude Code、Cursor、WorkBuddy 均支持本地 HTTP；`stdio` 桥兜底可规避 Cursor 本地 HTTP 偶发 OAuth 弹窗及老旧 MCP 客户端限制。
 
-## D3. 上游初始化体验：通用注册码 + 一键 AI 接入 Prompt（替代首批硬编码适配器）
-- **决策**：v2.0 不为各家 IDE 维护易碎的配置文件读写器，而是生成带 URL、Token、`stdio` 兜底命令与极简规则的一键 Prompt，由上游 AI 自行完成配置；首次 `initialize` 握手自动匹配内置品牌图标，允许手动改名与换图标。
+## D3. 上游初始化体验：通用注册码 + 一键 AI 接入 Prompt（后续已叠加 8 家受控一键适配）
+- **决策**：早期版本不为各家 IDE 维护易碎的配置文件读写器，而是生成带 URL、Token、`stdio` 兜底命令与极简规则的一键 Prompt，由上游 AI 自行完成配置；首次 `initialize` 握手自动匹配内置品牌图标，允许手动改名与换图标。后续版本在此兜底通道之上补充了 8 家本机宿主的只读探测与显式受控配置/安全剥离。
 
 ## D4. Windows Tauri 编译目录默认隔离到 `%TEMP%\astand-tauri-target`
 - **决策**：`scripts/package-desktop.mjs` 在 Windows 下未显式指定 `CARGO_TARGET_DIR` 时，默认指向 `%TEMP%\astand-tauri-target`。
@@ -27,8 +27,8 @@
 ## D5. 门铃活配置动态重载 + 全局脱敏诊断日志体系
 - **决策**：`scripts/wait-job.mjs` 轮询动态读取 `settings.json`（长任务巡检实时生效，显式 `--stall-sec` 仅在运行中配置变更后覆盖）；新增自动滚动的 `daemon-events.jsonl` 记录守护进程与上游通信事件，统一汇入设置页「一键导出脱敏诊断包」。
 
-## D6. Worktree 安全双提交 + AOCI 索引维护
-- **决策**：并行祝融只改工单内源码与测试，严禁触碰 `docs/` 与 `aoci*`；主 Agent 合并验收后先做 Commit #1（纯代码），再在同一基线统一更新 `docs/CURRENT.md` 与增量 AOCI 索引做 Commit #2。
+## D6. Worktree 隔离提交纪律
+- **决策**：并行执行器在独立 Worktree（`astand/<jobId>`）中只修改工单内源码与测试，避免并发修改共享文档；由主流程统一复核合并、清理 Worktree 并同步文档。
 
 ## D7. 中途切换交接与全引擎统一上下文路径（2026-12-07 拍板）
 - **决策**：① 所有引擎统一直接读取 `~/.astand/` 下真实路径，绝不往用户项目复制临时文件夹或改动用户 `.gitignore`/`.git/info/exclude`；② Codex 通过 `sandbox_workspace_write.writable_roots` 定向放开两个非密钥、非检查点子目录（托管技能目录 `~/.astand/extensions/skills/` + 纯文本交接副本目录 `~/.astand/handoff-logs/`，不含根目录 `secrets.json`、`worktrees/` 与守护进程信任的 `jobs/` 检查点），由提示词约束只读查阅；③ 中途 429/异常切模型时，原样传递原始 Prompt + 客观告知并附 `~/.astand/handoff-logs/<jobId>.log` 路径，不做小模型摘要、不禁止重写；前端任务图标直接用 `[前模型图标] → [后模型图标]` 展示接力，时间线原切换灰线支持点击展开看交接详情。

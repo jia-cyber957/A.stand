@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  canonicalPath,
   removeLinkManifest,
   sameCanonicalPath,
   toPosixRel,
@@ -23,6 +24,61 @@ import {
 import { commitWorktreeWip, worktreeStatusEntries } from "./worktree/wip.mjs";
 
 export { isWorktreeUsable, parseWorktreeRecords } from "./worktree-identity.mjs";
+
+const activeWorktreeLeases = new Map();
+
+function worktreeLeaseKey(worktreeRoot) {
+  const canonical = canonicalPath(worktreeRoot);
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+/** Mark a worktree as actively in use by an in-flight operation; cleanup skips leased paths. */
+export function acquireWorktreeLease(worktreeRoot, token = Symbol("worktree-lease")) {
+  const raw = String(worktreeRoot || "").trim();
+  if (!raw) throw new Error("worktreeRoot is required for a worktree lease.");
+  const key = worktreeLeaseKey(raw);
+  const root = canonicalPath(raw);
+  let entry = activeWorktreeLeases.get(key);
+  if (!entry) {
+    entry = { worktreeRoot: root, tokens: new Set() };
+    activeWorktreeLeases.set(key, entry);
+  }
+  entry.tokens.add(token);
+  let released = false;
+  return {
+    worktreeRoot: entry.worktreeRoot,
+    token,
+    release() {
+      if (released) return false;
+      released = true;
+      return releaseWorktreeLease(token);
+    },
+  };
+}
+
+export function releaseWorktreeLease(leaseOrToken) {
+  const token = leaseOrToken && typeof leaseOrToken === "object" && "token" in leaseOrToken
+    ? leaseOrToken.token
+    : leaseOrToken;
+  if (token === undefined || token === null) return false;
+  for (const [key, entry] of activeWorktreeLeases) {
+    if (!entry.tokens.has(token)) continue;
+    entry.tokens.delete(token);
+    if (!entry.tokens.size) activeWorktreeLeases.delete(key);
+    return true;
+  }
+  return false;
+}
+
+export function isWorktreeLeased(worktreeRoot) {
+  const raw = String(worktreeRoot || "").trim();
+  if (!raw) return false;
+  return Boolean(activeWorktreeLeases.get(worktreeLeaseKey(raw))?.tokens.size);
+}
+
+export function listWorktreeLeases() {
+  return [...activeWorktreeLeases.values()].map((entry) => entry.worktreeRoot);
+}
 
 /** Normalize `git rev-parse --show-prefix` output to a native relative path ("" at repo root). */
 export function relSubdirFromPrefix(prefix) {

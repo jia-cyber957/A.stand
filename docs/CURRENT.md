@@ -1,31 +1,31 @@
-# A.stand v2 — Current Public Release Status
+# A.stand — Current Public Release Status
 
-- **Version**: `2.0.0` (updated 2026-12-29)
-- **Runtime**: Local Streamable HTTP daemon (`127.0.0.1:3426`) + Tauri 2 Windows tray desktop console
+- **Version**: `2.1.0` (updated 2027-01-01)
+- **Runtime**: Local Streamable HTTP daemon (`127.0.0.1:3426`) + Tauri 2 desktop console (React 19 + TypeScript + Vite 6 offline single bundle)
 
-## Highlights in This Release
+## Highlights in `2.1.0`
 
-- **Model Providers 3-Group Layout & Targeted Single-CLI Refresh**:
-  - CLI engines are organized into **In queue**, **Signed in** (split above/below a divider by live quota availability), and **Not signed in**, with OpenAI-compatible API channels below.
-  - DeepSeek Harness (`dsh`) cards include queued channel-model counts; single-CLI targeted model discovery (`POST /api/cli-engines/{engineId}/models/refresh`) joins in-flight queries, prioritizes manual refreshes, retains good catalogs on failure, and reports truthful discovery outcomes.
-- **Shared Bottom-Left & Tray Quota Widget**:
-  - The main window's bottom-left queue quota widget and the compact `360px` Windows tray popover share the same 4-mode circular renderer, in-queue filtering, account+region deduplication, privacy masking, and light/dark theme behavior.
-- **Minimalist Plugins List & Credential-Driven Management Drawer**:
-  - Compact single-row local plugin list paired with a right-hand management drawer for OAuth/browser authorization, domain-scoped encrypted credentials, `.info` import, directory sync, and permission grants bound to reviewed package digests.
-- **Unified Upstream / Downstream Adapter Contracts & Read-Only Audit**:
-  - 8 built-in upstream host descriptors share read-only discovery, backup-and-conflict-guarded controlled configuration, and dual wake modes (`terminal_doorbell` vs `mcp_long_poll`).
-  - 21 downstream CLI presets (plus custom ACP/headless and OpenAI-compatible API channels) share process execution, model catalog normalization, and quota projection, verifiable via read-only `node scripts/check-adapters.mjs`.
-  - Queue failover and explicit T1–T3 API fallback are strictly separated; unsafe cross-model replay after strategy changes or partial side effects is blocked.
-- **ACP Read-Only Admission, Hardened Resume & Unified Job Registration**:
-  - ACP read-only turns skip redundant `session/set_config_option("mode", ...)` calls when `session/set_mode` already applied and no `mode` config option is advertised, preventing false read-only rejections on engines such as Doubao CLI.
-  - Normal dispatch and native Codex review share job registration and workspace write locks; `resumeJobId` enforces the strictest sandbox intersection and rejects unsupported non-Codex resume downgrades before dispatch while preserving checkpoints.
-  - Per-entry concurrency limits, optional low-memory protection toggle (`memoryProtectionEnabled`, default OFF), and per-window `mcpSessionId` isolation harden multi-window and multi-CLI concurrency.
-- **7-Tool MCP Surface**:
-  - 3 core task tools (`agent_relay_ask` with `mode: "review"`, `agent_relay_poll`, `agent_relay_session`) + 4 controlled management tools (`agent_relay_providers_and_queue`, `agent_relay_extensions`, `agent_relay_plugins`, `agent_relay_pricing`).
+- **React 19 + TypeScript + Vite 6 Offline Desktop Console**:
+  - All 8 desktop pages and the `360px` Windows tray popover are migrated to native React JSX and compiled by Vite 6 into a strict-CSP, zero-external-link `dist/desktop.html`, preserving all 36 light/dark theme tokens, the single global `#astand-tooltip-portal`, and the 4 shared circular quota widget surfaces.
+- **3-Layer Concurrency Model & Bounded FIFO Queue**:
+  - Unified global `maxConcurrency`, `defaultEntryConcurrency` (default `2`), and cross-role shared entry concurrency overrides (removing per-strategy concurrency settings).
+  - Exposes live `freeSlots` and queues overflow requests in a bounded FIFO (20-slot) queue that automatically promotes waiting jobs as slots free up.
+- **Wake-Mode & Long-Poll Hardening**:
+  - Server-side wake grouping is locked to `batch` so upstream clients cannot override it.
+  - Mode B (`mcp_long_poll`) supports extended blocking waits (up to `800s` for long-timeout hosts, `120s` default) with explicit anti-duplicate-dispatch guidance.
+- **Doubao Soft Read-Only, Model Display Names & Managed Worktree Auto-Cleanup**:
+  - Doubao CLI aligns with soft read-only fallback so Oracle remains usable without `-32602` rejections.
+  - Internal model codenames map cleanly to real display names across UI and telemetry.
+  - Terminal-state managed Git worktrees under `~/.astand/worktrees/` older than 24 hours are cleaned up silently in the background.
+- **Multi-Account Plugin Credential Anchoring & Version Consistency Gate**:
+  - Quota plugins anchor credentials per account and auto-match native signed-in CLI accounts to prevent overwrites across multi-account setups.
+  - `scripts/check-release-version.mjs` verifies `2.1.0` alignment across `package.json`, `PLUGIN_VERSION`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`, and release tags (`v2.1.0`).
 
 ## Verification
 
 - `npm run build`
+- `npx tsc --noEmit`
+- `node scripts/check-release-version.mjs --tag v2.1.0`
 - `npm run check:guard` (`REPO_GUARD_OK` + self-test 15/15)
 - `node scripts/check-adapters.mjs`
 - `npm run test:v2`

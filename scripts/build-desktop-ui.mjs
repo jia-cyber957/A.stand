@@ -1,20 +1,21 @@
 #!/usr/bin/env node
 /**
- * Build the A.stand v2 desktop console into a single self-contained HTML file.
+ * Build the A.stand desktop console into a single self-contained HTML file.
  *
- *   1. Bundle src/desktop-ui/app.js (+ icons.js) with esbuild as an IIFE.
- *   2. Concatenate the ordered styles/*.css fragments and inline CSS + bundle
+ *   1. Bundle src/desktop-ui/react/main.tsx (+ React 19) with Vite 6 as one
+ *      classic IIFE and one CSS asset, held in memory (`write: false`).
+ *   2. Concatenate ordered styles/*.css fragments + Vite CSS and inline both
  *      into template.html.
- *   3. Assert integrity and write dist/desktop.html.
- *
- * The output has zero external references so it renders instantly inside the
- * Tauri WebView2 shell under a strict Content-Security-Policy.
+ *   3. Assert strict offline CSP invariants, syntax-check the classic script,
+ *      and write dist/desktop.html.
  */
-import esbuild from "esbuild";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildEsbuildDefines, formatBuildDisplay, resolveBuildInfo } from "../src/core/build-info.mjs";
+import { build as viteBuild } from "vite";
+import { formatBuildDisplay, resolveBuildInfo } from "../src/core/build-info.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -23,11 +24,14 @@ const STYLES_DIR = path.join(SRC_DIR, "styles");
 const DIST_DIR = path.join(ROOT, "dist");
 const OUT_FILE = path.join(DIST_DIR, "desktop.html");
 
-/**
- * `scripts/build.mjs` already resolved the identity and exported it through the environment;
- * a standalone `npm run build:desktop-ui` resolves it here instead.
- */
-function buildDefines() {
+const CSS_PLACEHOLDER = "/*__INLINE_CSS__*/";
+const JS_PLACEHOLDER = "/*__INLINE_JS__*/";
+
+function fail(message) {
+  throw new Error(`[build-desktop-ui] ${message}`);
+}
+
+function buildInfo() {
   const env = process.env;
   if (env.ASTAND_BUILD_VERSION !== undefined) {
     const info = {
@@ -37,24 +41,11 @@ function buildDefines() {
       display: env.ASTAND_BUILD_DISPLAY || "",
     };
     if (!info.display) info.display = formatBuildDisplay(info);
-    return { info, defines: buildEsbuildDefines(info) };
+    return info;
   }
-  const info = resolveBuildInfo({ rootDir: ROOT });
-  return { info, defines: buildEsbuildDefines(info) };
+  return resolveBuildInfo({ rootDir: ROOT });
 }
 
-const { info: buildInfo, defines: buildDefinesMap } = buildDefines();
-
-const CSS_PLACEHOLDER = "/*__INLINE_CSS__*/";
-const JS_PLACEHOLDER = "/*__INLINE_JS__*/";
-
-/**
- * Cascade order is load-bearing. Every stylesheet in `styles/` is concatenated
- * in ASCII order, so the two-digit numeric prefix on each file is its position
- * in the cascade (00-tokens.css first, 32-plugins.css last). Adding a fragment
- * means picking the prefix of its true cascade position — never rename existing
- * files to "append" one, that silently reorders the whole bundle.
- */
 function styleFragments() {
   const entries = fs.readdirSync(STYLES_DIR, { withFileTypes: true });
   const nested = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
@@ -67,122 +58,93 @@ function styleFragments() {
   return files;
 }
 
-function fail(message) {
-  throw new Error(`[build-desktop-ui] ${message}`);
-}
-
-function readSource(name) {
-  const file = path.join(SRC_DIR, name);
-  if (!fs.existsSync(file)) fail(`missing source file: ${path.relative(ROOT, file)}`);
-  return fs.readFileSync(file, "utf8");
-}
-
 function readStyleBundle() {
   return styleFragments()
-    .map((name) => {
-      const file = path.join(STYLES_DIR, name);
-      if (!fs.existsSync(file)) fail(`missing style fragment: ${path.relative(ROOT, file)}`);
-      return fs.readFileSync(file, "utf8");
-    })
-    .join("");
+    .map((name) => fs.readFileSync(path.join(STYLES_DIR, name), "utf8"))
+    .join("\n");
 }
 
-// ---------------------------------------------------------------------------
-// 1. Bundle the browser script
-// ---------------------------------------------------------------------------
-const entryPoint = path.join(SRC_DIR, "app.js");
-if (!fs.existsSync(entryPoint)) fail(`missing entry point: ${path.relative(ROOT, entryPoint)}`);
+async function bundleReact() {
+  const entryPoint = path.join(SRC_DIR, "react", "main.tsx");
+  if (!fs.existsSync(entryPoint)) fail(`missing entry point: ${path.relative(ROOT, entryPoint)}`);
+  const result = await viteBuild({
+    configFile: path.join(ROOT, "vite.config.ts"),
+    logLevel: "warn",
+    build: { write: false },
+  });
+  const bundles = Array.isArray(result) ? result : [result];
+  const jsParts = [];
+  const cssParts = [];
+  for (const bundle of bundles) {
+    for (const item of bundle?.output || []) {
+      if (item.type === "chunk" && item.isEntry) jsParts.push(item.code);
+      else if (item.type === "asset" && item.fileName.toLowerCase().endsWith(".css")) {
+        cssParts.push(String(item.source ?? ""));
+      }
+    }
+  }
+  const js = jsParts.join("\n").trim();
+  if (!js) fail("Vite produced an empty IIFE bundle");
+  if (/\bimport\s*\(/.test(js)) fail("IIFE bundle still contains dynamic import()");
+  return { js, css: cssParts.join("\n") };
+}
+
+function checkScriptSyntax(jsCode) {
+  const tmp = path.join(os.tmpdir(), `astand-ui-check-${process.pid}-${Date.now()}.js`);
+  try {
+    fs.writeFileSync(tmp, jsCode, "utf8");
+    execFileSync(process.execPath, ["--check", tmp], { stdio: "pipe", timeout: 20_000 });
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
 
 const startedAt = Date.now();
-let bundleResult;
-try {
-  bundleResult = await esbuild.build({
-    entryPoints: [entryPoint],
-    bundle: true,
-    platform: "browser",
-    target: "es2020",
-    format: "iife",
-    minify: true,
-    write: false,
-    legalComments: "none",
-    charset: "utf8",
-    logLevel: "silent",
-    define: buildDefinesMap,
-  });
-} catch (err) {
-  const detail = err?.errors?.map((e) => `${e.text}${e.location ? ` (${e.location.file}:${e.location.line})` : ""}`).join("\n") || err?.message;
-  fail(`esbuild bundle failed:\n${detail}`);
-}
-
-const output = bundleResult.outputFiles?.[0];
-if (!output || typeof output.text !== "string" || !output.text.trim()) {
-  fail("esbuild produced an empty bundle");
-}
-
-const jsCode = output.text.replace(/<\/script/gi, "<\\/script");
+const info = buildInfo();
+const reactBundle = await bundleReact();
+const cssCode = `${readStyleBundle()}\n${reactBundle.css}`.trim();
+const jsCode = reactBundle.js.replace(/<\/script/gi, "<\\/script");
 if (/<\/script/i.test(jsCode)) fail("bundle still contains a literal </script sequence after escaping");
+checkScriptSyntax(jsCode);
 
-// ---------------------------------------------------------------------------
-// 2. Inline CSS + JS into the template
-// ---------------------------------------------------------------------------
-const cssCode = readStyleBundle();
-const template = readSource("template.html");
+const template = fs.readFileSync(path.join(SRC_DIR, "template.html"), "utf8");
+if (!template.includes(CSS_PLACEHOLDER)) fail(`template is missing ${CSS_PLACEHOLDER}`);
+if (!template.includes(JS_PLACEHOLDER)) fail(`template is missing ${JS_PLACEHOLDER}`);
 
-if (!template.includes(CSS_PLACEHOLDER)) fail(`template is missing the CSS placeholder ${CSS_PLACEHOLDER}`);
-if (!template.includes(JS_PLACEHOLDER)) fail(`template is missing the JS placeholder ${JS_PLACEHOLDER}`);
-
-// Function replacers are mandatory: `$&`, `$'` and `` $` `` sequences inside the
-// minified bundle must never be interpreted as replacement patterns.
 const html = template
   .replace(CSS_PLACEHOLDER, () => cssCode)
   .replace(JS_PLACEHOLDER, () => jsCode);
 
-// ---------------------------------------------------------------------------
-// 3. Integrity assertions
-// ---------------------------------------------------------------------------
 const problems = [];
-const doctypeMatches = html.match(/<!doctype html>/gi) || [];
-if (doctypeMatches.length !== 1) problems.push(`expected exactly 1 doctype, found ${doctypeMatches.length}`);
-if (!/^\s*<!doctype html>/i.test(html)) problems.push("doctype must be the first thing in the document");
-
-for (const marker of [CSS_PLACEHOLDER, JS_PLACEHOLDER, "__INLINE_CSS__", "__INLINE_JS__"]) {
-  if (html.includes(marker)) problems.push(`unreplaced placeholder remained: ${marker}`);
+if ((html.match(/<!doctype html>/gi) || []).length !== 1) problems.push("expected exactly 1 doctype");
+if (!/^\s*<!doctype html>/i.test(html)) problems.push("doctype must be first");
+if (!html.includes('<html lang="zh-CN" data-theme="light">')) problems.push("html lang/theme contract missing");
+for (const marker of [CSS_PLACEHOLDER, JS_PLACEHOLDER, "__INLINE_CSS__", "__INLINE_JS__", "__ASTAND_BUILD_DISPLAY__"]) {
+  if (html.includes(marker)) problems.push(`unreplaced marker remained: ${marker}`);
 }
-if (/\{\{[A-Z0-9_]+\}\}/.test(html)) problems.push("unreplaced {{PLACEHOLDER}} token remained");
+if (/<script[^>]*\btype\s*=\s*["']module["']/i.test(html)) problems.push('unexpected <script type="module">');
+if (/<script[^>]+src\s*=/i.test(html)) problems.push("external <script src> found");
+if (/<link[^>]+href\s*=/i.test(html)) problems.push("<link href> found (must be fully inline)");
+if (/@import\s/i.test(cssCode)) problems.push("@import found in CSS");
+if (/url\(\s*["']?https?:\/\//i.test(cssCode)) problems.push("external url() found in CSS");
+if (!html.includes(info.display)) problems.push(`baked build display missing: ${info.display}`);
 
-if (/<script[^>]+src\s*=\s*["']?(?:https?:)?\/\//i.test(html)) problems.push("external <script src> reference found");
-if (/<link[^>]+href\s*=\s*["']?(?:https?:)?\/\//i.test(html)) problems.push("external <link href> reference found");
-if (/@import\s+(?:url\()?["']?(?:https?:)?\/\//i.test(html)) problems.push("external @import found in CSS");
-if (/url\(\s*["']?(?:https?:)?\/\//i.test(cssCode)) problems.push("external url() found in CSS");
-
-// Lightweight structural balance check (script/style bodies are already inlined,
-// so only count tags that the template itself owns).
 const countTag = (name) => (html.match(new RegExp(`<${name}\\b`, "gi")) || []).length;
 const countClose = (name) => (html.match(new RegExp(`</${name}>`, "gi")) || []).length;
 for (const tag of ["html", "head", "body"]) {
-  const open = countTag(tag);
-  const close = countClose(tag);
-  if (open !== 1 || close !== 1) problems.push(`expected exactly one <${tag}> pair, found ${open} open / ${close} close`);
+  if (countTag(tag) !== 1 || countClose(tag) !== 1) problems.push(`unbalanced <${tag}> tags`);
 }
-if (countTag("style") !== countClose("style")) problems.push("<style> tags are unbalanced");
-if (countTag("script") !== countClose("script")) problems.push("<script> tags are unbalanced");
-
-if (!html.includes("data-theme=\"light\"")) problems.push("light theme must be the default on <html>");
+if ((template.match(/<script\b/gi) || []).length !== 1 || (template.match(/<style\b/gi) || []).length !== 1) {
+  problems.push("template must own exactly one <script> and one <style> block");
+}
 
 if (problems.length) fail(`integrity check failed:\n - ${problems.join("\n - ")}`);
 
-// ---------------------------------------------------------------------------
-// 4. Write the artifact
-// ---------------------------------------------------------------------------
 fs.mkdirSync(DIST_DIR, { recursive: true });
 fs.writeFileSync(OUT_FILE, html, "utf8");
 
 const kb = (bytes) => `${(bytes / 1024).toFixed(1)} KB`;
-const cssBytes = Buffer.byteLength(cssCode);
-const jsBytes = Buffer.byteLength(jsCode);
-const htmlBytes = Buffer.byteLength(html);
-
 console.log(
-  `[build-desktop-ui] wrote ${path.relative(ROOT, OUT_FILE)} — ${kb(htmlBytes)} ` +
-    `(css ${kb(cssBytes)}, js ${kb(jsBytes)}, ${Date.now() - startedAt}ms, verified OK) — build ${buildInfo.display}`
+  `[build-desktop-ui] wrote ${path.relative(ROOT, OUT_FILE)} — ${kb(Buffer.byteLength(html))} ` +
+    `(css ${kb(Buffer.byteLength(cssCode))}, js ${kb(Buffer.byteLength(jsCode))}, ${Date.now() - startedAt}ms, Vite IIFE verified OK) — build ${info.display}`
 );

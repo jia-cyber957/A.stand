@@ -53,6 +53,7 @@ export function defaultSettings() {
     allowWorktreeParallelWrite: false,
     maxConcurrency: hw.recommended,
     maxConcurrencyManual: false,
+    defaultEntryConcurrency: 2,
     cliConcurrencyLimits: {},
     silentCheckinMin: 5,
     longRunCheckinMin: 0,
@@ -276,6 +277,7 @@ export function loadSettings(store) {
     maxConcurrencyManual: typeof raw.maxConcurrencyManual === "boolean"
       ? raw.maxConcurrencyManual
       : raw.maxConcurrency !== undefined,
+    defaultEntryConcurrency: clampInt(raw.defaultEntryConcurrency, MIN_CONCURRENCY, MAX_CONCURRENCY_HARD_LIMIT, def.defaultEntryConcurrency),
     cliConcurrencyLimits: normalizeCliConcurrencyLimits(raw.cliConcurrencyLimits),
     silentCheckinMin: clampInt(raw.silentCheckinMin, 1, 30, def.silentCheckinMin),
     longRunCheckinMin: clampInt(raw.longRunCheckinMin, 0, 120, def.longRunCheckinMin),

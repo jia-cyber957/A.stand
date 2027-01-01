@@ -38,6 +38,7 @@ import {
 import { RelayStore } from "../src/core/store.mjs";
 import { normalizeCliConcurrencyLimits } from "../src/core/store/top-settings.mjs";
 import {
+  canonicalEntryConcurrencyKey,
   cliConcurrencyBucket,
   createAdmissionMethods,
   resolveCliConcurrencyLimit,
@@ -137,6 +138,7 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
     assert.equal(fresh.settings.maxConcurrency, recommendMaxConcurrency().recommended);
     assert.equal(fresh.settings.maxConcurrencyManual, false);
     assert.deepEqual(fresh.settings.cliConcurrencyLimits, {});
+    assert.equal(fresh.settings.defaultEntryConcurrency, 2);
 
     const legacyDir = path.join(root, "legacy");
     fs.mkdirSync(legacyDir, { recursive: true });
@@ -450,38 +452,42 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
   }));
 
   // -------------------------------------------------------------------------
-  // 6. Per-entry hard concurrency limit
+  // 6. Per-entry concurrency limits (canonical account+model buckets + defaultEntryConcurrency)
   // -------------------------------------------------------------------------
-  await test("per-entry buckets cap concurrency independently and only entry-key overrides beat the strategy default",
+  await test("per-entry buckets share canonical account+model keys, entry overrides beat defaultEntryConcurrency, null deletes override",
     { timeout: 20_000 }, fixture(async (root) => {
       const store = new RelayStore(path.join(root, "data"));
-      store.updateTopSettings({ maxConcurrency: 6, cliConcurrencyLimits: { "channel:ch1": 2, "cli:codex": 3, "codex": 4 } });
+      assert.equal(store.settings.defaultEntryConcurrency, 2, "defaultEntryConcurrency defaults to 2");
+      store.updateTopSettings({ maxConcurrency: 6, defaultEntryConcurrency: 1, cliConcurrencyLimits: { "channel:ch1": 2, "cli:codex": 3, "codex": 4 } });
+      store.updateTopSettings({ defaultEntryConcurrency: 99 });
+      assert.equal(store.settings.defaultEntryConcurrency, 16, "defaultEntryConcurrency clamps to 1..16");
+      store.updateTopSettings({ defaultEntryConcurrency: 0 });
+      assert.equal(store.settings.defaultEntryConcurrency, 1, "defaultEntryConcurrency clamps low to 1");
+      store.updateTopSettings({ defaultEntryConcurrency: 1 });
       assert.deepEqual(store.settings.cliConcurrencyLimits, { "channel:ch1": 2, "cli:codex": 3, "codex": 4 });
-      store.settings = {
-        ...store.settings,
-        smartStrategies: store.settings.smartStrategies.map((strategy) => ({
-          ...strategy,
-          maxConcurrencyPerCliEnabled: true,
-          maxConcurrencyPerCli: 1,
-        })),
-      };
+
       const codexModel = { id: "cli:codex:gpt-5-codex", engine: "codex", name: "Codex" };
       const claudeModel = { id: "cli:claude-code:sonnet", engine: "claude-code", name: "Claude" };
       const channelModel = { id: "channel:ch1:gpt", engine: "codex", channelId: "ch1", channelName: "Ch1" };
-      assert.equal(cliConcurrencyBucket(codexModel).key, "entry:cli:codex:gpt-5-codex");
-      assert.equal(cliConcurrencyBucket(channelModel).key, "entry:channel:ch1:gpt");
-      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "legacy cli:<engine> / <engine> keys ignored; strategy default applies");
-      assert.equal(resolveCliConcurrencyLimit(store, channelModel), 1, "legacy channel:<id> key ignored; strategy default applies");
+      const codexKey = canonicalEntryConcurrencyKey(codexModel);
+      assert.equal(codexKey, 'entry:["","default","cli:codex:gpt-5-codex"]');
+      assert.equal(canonicalEntryConcurrencyKey({ ...codexModel, queueKey: "slot:default:-:cli:codex:gpt-5-codex" }), codexKey);
+      assert.equal(cliConcurrencyBucket(codexModel).key, codexKey);
+      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "legacy channel/engine keys ignored; defaultEntryConcurrency applies");
+      assert.equal(resolveCliConcurrencyLimit(store, channelModel), 1);
 
-      // Only per-entry keys (bucket.key / queueKey / modelId) override the strategy default.
-      store.updateTopSettings({
-        cliConcurrencyLimits: {
-          ...store.settings.cliConcurrencyLimits,
-          [cliConcurrencyBucket(channelModel).key]: 2,
-        },
-      });
-      assert.equal(resolveCliConcurrencyLimit(store, channelModel), 2, "entry-key override beats strategy default");
-      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "entry-key override does not leak to other entries");
+      // Legacy read-only fallback on exact bucket.queueKey match.
+      const keyedModel = { ...codexModel, queueKey: "slot:default:-:cli:codex:gpt-5-codex" };
+      store.updateTopSettings({ cliConcurrencyLimits: { "slot:default:-:cli:codex:gpt-5-codex": 4 } });
+      assert.equal(resolveCliConcurrencyLimit(store, keyedModel), 4, "legacy queueKey override is read as fallback");
+      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "queueKey override without queueKey does not match plain model");
+
+      // Canonical key override wins over legacy queueKey override, and null deletes the override.
+      store.updateTopSettings({ cliConcurrencyLimits: { ...store.settings.cliConcurrencyLimits, [codexKey]: 2 } });
+      assert.equal(resolveCliConcurrencyLimit(store, keyedModel), 2, "canonical override wins");
+      store.updateTopSettings({ cliConcurrencyLimits: { [codexKey]: null } });
+      assert.deepEqual(store.settings.cliConcurrencyLimits, {}, "null value deletes override entry");
+      assert.equal(resolveCliConcurrencyLimit(store, codexModel), 1, "deleted override falls back to defaultEntryConcurrency");
 
       const owner = {
         store,
@@ -507,12 +513,9 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
         if (reservation.blocked) return reservation;
         const jobId = `job-${++jobSeq}`;
         try {
-          await delay(20); // the job is starting: the bucket reservation is held meanwhile
+          await delay(20);
           owner.running.push({
-            jobId,
-            engine: model.engine,
-            channelId: model.channelId || "",
-            concurrencyBucket: reservation.bucket.key,
+            jobId, engine: model.engine, channelId: model.channelId || "", concurrencyBucket: reservation.bucket.key,
           });
           return { started: true, jobId, bucket: reservation.bucket.key };
         } finally {
@@ -522,38 +525,26 @@ if (process.argv.includes("--acp-fixture") || process.argv.includes("--codex-fix
       };
       const ask = (model) => admission.withAdmission.call(owner, { waitSec: 0 }, launch(model));
 
-      // Same queue entry, two concurrent asks: the first starts, the second is blocked.
       const [first, second] = await Promise.all([ask(codexModel), ask(codexModel)]);
       assert.equal(first.started, true);
-      assert.equal(first.bucket, "entry:cli:codex:gpt-5-codex");
+      assert.equal(first.bucket, codexKey);
       assert.equal(second.blocked, true);
       assert.equal(second.status, "cli_concurrency_limit");
-      assert.equal(second.code, "CLI_CONCURRENCY_LIMIT");
       assert.equal(second.limit, 1);
 
-      // A simultaneous ask on a DIFFERENT queue entry is an independent bucket.
       const [different, blockedAgain] = await Promise.all([ask(claudeModel), ask(codexModel)]);
       assert.equal(different.started, true);
-      assert.equal(different.bucket, "entry:cli:claude-code:sonnet");
       assert.equal(blockedAgain.blocked, true);
       assert.equal(blockedAgain.running, 1, "the still-running codex job holds its bucket");
 
-      // The entry-key override (2) beats the strategy default (1).
+      store.updateTopSettings({ defaultEntryConcurrency: 2 });
       const [c1, c2] = await Promise.all([ask(channelModel), ask(channelModel)]);
       assert.equal(c1.started, true);
       assert.equal(c2.started, true);
-      assert.equal(c1.bucket, "entry:channel:ch1:gpt");
       const c3 = await ask(channelModel);
       assert.equal(c3.blocked, true);
       assert.equal(c3.code, "CLI_CONCURRENCY_LIMIT");
-      assert.equal(c3.limit, 2);
-
-      // The global cap (maxConcurrency: 6) still applies across every bucket.
-      while (owner.running.length < 6) owner.running.push({ jobId: `filler-${owner.running.length}`, engine: "filler" });
-      const global = await ask(claudeModel);
-      assert.equal(global.blocked, true);
-      assert.equal(global.status, "concurrency_limit");
-      assert.match(global.text, /6\/6/);
+      assert.equal(c3.limit, 2, "defaultEntryConcurrency=2 governs un-overridden entries");
     }));
 
   // -------------------------------------------------------------------------

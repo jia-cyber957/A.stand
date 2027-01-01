@@ -1,0 +1,164 @@
+/* ==========================================================================
+   React chassis primitives — pure-number concurrency pill/popover, wake box,
+   queued status indicators. Uses ONLY tokens from 00-tokens.css.
+   ========================================================================== */
+
+.display-contents {
+  display: contents;
+}
+
+.conc-pill {
+  height: 24px;
+  min-width: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.conc-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+  background: var(--bg-hover);
+}
+
+.conc-pill:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.conc-pop {
+  position: fixed;
+  z-index: 120;
+  width: 224px;
+  max-width: calc(100vw - 16px);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  padding: 10px;
+  display: none;
+}
+
+.conc-pop.open {
+  display: block;
+}
+
+.conc-pop-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conc-pop .seg-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.conc-pop .seg-row .seg-btn {
+  height: 28px;
+  padding: 0;
+  text-align: center;
+  border-color: var(--border);
+  background: var(--bg-input);
+  color: var(--ink);
+}
+
+.conc-pop .seg-row .seg-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.conc-pop .seg-row .seg-btn.active {
+  background: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
+  color: var(--seg-active-ink);
+}
+
+.conc-pop-custom {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.conc-pop-custom .input {
+  min-width: 0;
+  flex: 1;
+  height: 28px;
+  padding: 4px 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.conc-pop-custom .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 28px;
+  padding: 4px 8px;
+}
+
+.strategy-wake-box {
+  width: 100%;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 12px;
+}
+
+.strategy-wake-box .strategy-control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.strategy-wake-box .seg {
+  margin-bottom: 8px;
+}
+
+.strategy-wake-box .field-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.tag.queued {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.act-dot.queued {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-soft);
+}
+
+.strategy-error {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+}

@@ -4,9 +4,9 @@ import { buildMcpEntry } from "./upstream-hosts/catalog.mjs";
 import { cleanText } from "./clients-util.mjs";
 
 /**
- * Codex hosts cannot be woken from the background: an app-server/Hook result never starts a new
- * chat turn. Setup prompts therefore carry an explicit "tell the user to send one continue
- * message" duty for Codex while leaving other wake-capable upstreams untouched.
+ * Codex hosts cannot be woken from the background (Mode B `mcp_long_poll`): setup prompts teach
+ * staying in `agent_relay_poll` long-poll on original tool handles instead of ending the turn,
+ * while Mode A doorbells stay scoped to doorbell-capable hosts only.
  */
 function isCodexClient(client) {
   const fields = [client?.iconKey, client?.customIconKey, client?.label, client?.customName, client?.detectedClientName]
@@ -33,9 +33,9 @@ export function buildClientSetupBundle(client, token, { httpUrl, bridgeScript, r
   const codex = isCodexClient(client);
   const ruleCount = codex ? 5 : 4;
   const codexWakeZh =
-    "Codex 上游无后台自动唤醒：派发完子 Agent 后台长任务后，Codex 必须在当前回复中主动提醒用户「后台子任务正在运行，稍后请发一句『继续』以拉取结果」。";
+    "Codex 走 Mode B（mcp_long_poll）长轮询：子 Agent 未完结或返回 check-in 时，必须留在当前轮次持续调用 agent_relay_poll 拉取结果直到完成（工具超时 900s 的单次阻塞可达 600–800s）；已有工具句柄原地等待、切勿结束本轮干等或重复派单，切勿使用门铃或 wait-job.mjs。";
   const codexWakeEn =
-    "The Codex upstream has no background auto-wake: after dispatching a long background sub-agent task, Codex MUST proactively tell the user in the current reply that the background sub-task is running and that they should send one short \"continue\" message later to pull the result.";
+    "Codex uses Mode B (mcp_long_poll): stay in agent_relay_poll long-poll in the current turn until jobs finish (single waits up to 600–800s for 900s-configured tool timeouts); wait on original tool/cell handles rather than ending the turn or re-dispatching duplicates, and never use a doorbell or wait-job.mjs.";
 
   const promptZh = [
     `请把 A.stand 常驻代理接入当前 MCP 客户端${customSlot ? `（客户端槽位：${customSlot}）` : ""}。按下面 4 步操作，不要跳过。`,
@@ -63,11 +63,11 @@ export function buildClientSetupBundle(client, token, { httpUrl, bridgeScript, r
     "  2) hephaestus：工作区可写的工程师，负责多文件实现、重构与调试，并在交卷前跑测试。",
     "  3) 委托时写清目标、约束与文件路径；同一任务续写才复用 sessionId。",
     "  4) 新任务一律省略 sessionId，让子代理获得干净的上下文与缓存。",
-    "- 若当前客户端为 Codex 桌面/CLI，请额外写入规则：派发后台长任务后主动提醒用户跑完发一句「继续」拉取结果。",
+    "- 若当前客户端为 Codex 桌面/CLI，请额外写入规则：Mode B（mcp_long_poll）长任务留在 agent_relay_poll 长轮询直至完成（900s 工具超时可至 600–800s），原地等待已有工具句柄、切勿重复派单或使用门铃；不要主动结束本轮让用户发「继续」，仅在用户主动发起恢复请求时走 recover/ack。",
     ...(codex ? [`  5) ${codexWakeZh}`] : []),
-    `- 配套 Skill：如果当前客户端支持本地 Skill 目录（如 Antigravity / Claude Code / Codex / Cursor 等），请将整个 ${skillDirectory} 目录递归复制到客户端的 skills/a-stand/，保留 SKILL.md 和同级 references/*.md 的相对路径，以完整支持异步门铃、并行 Worktree 与智能选型。`,
+    `- 配套 Skill：如果当前客户端支持本地 Skill 目录（如 Antigravity / Claude Code / Codex / Cursor 等），请将整个 ${skillDirectory} 目录递归复制到客户端的 skills/a-stand/，保留 SKILL.md 和同级 references/*.md 的相对路径，以完整支持异步等待、并行 Worktree 与智能选型（门铃仅限 Mode A 宿主）。`,
     ...(codex
-      ? ["- 唤醒边界：本客户端（Codex）后台完成不会自动开新轮；长任务结束请用户手动发一句「继续」，再走 recover/ack 拉取结果。"]
+      ? ["- 唤醒边界：本客户端（Codex）后台完成不会自动开新轮；Mode B 长任务请在当前轮次用 agent_relay_poll 持续拉取直到完成，不要结束本轮干等。"]
       : []),
     "",
     "【4. 握手校验】",
@@ -102,11 +102,11 @@ export function buildClientSetupBundle(client, token, { httpUrl, bridgeScript, r
     "  2) hephaestus: workspace-write engineer for multi-file implementation, refactors and debugging; runs tests before handing off.",
     "  3) State goal, constraints and file paths in each delegation; reuse sessionId only when continuing the exact same task.",
     "  4) Omit sessionId for every new task so the subagent starts with a clean context and cache.",
-    "- For Codex desktop or CLI, add this rule: after dispatching a long background task, proactively ask the user to send a short continue message when it finishes to retrieve the result.",
+    "- For Codex desktop or CLI, add this rule: stay in agent_relay_poll long-poll on Mode B (mcp_long_poll, up to 600–800s per wait on 900s tool-timeout hosts) until completion and wait on original tool handles rather than re-dispatching duplicates; do not end the turn to ask the user for a continue message, only use recover/ack when the user initiates recovery.",
     ...(codex ? [`  5) ${codexWakeEn}`] : []),
-    `- Bundled Skill: if this client supports local Skill directories (e.g. Antigravity / Claude Code / Codex / Cursor), recursively copy the entire ${skillDirectory} directory into skills/a-stand/, preserving SKILL.md and its sibling references/*.md paths so async doorbells, parallel worktrees and smart model selection work in every new thread.`,
+    `- Bundled Skill: if this client supports local Skill directories (e.g. Antigravity / Claude Code / Codex / Cursor), recursively copy the entire ${skillDirectory} directory into skills/a-stand/, preserving SKILL.md and its sibling references/*.md paths so async waiting, parallel worktrees and smart model selection work in every new thread (doorbells are Mode A only).`,
     ...(codex
-      ? ["- Wake-up boundary: this Codex client never starts a new turn when a background job finishes; ask the user to send one \"continue\" message after a long task, then recover/ack the result."]
+      ? ["- Wake-up boundary: this Codex client never starts a new turn when a background job finishes; keep polling via agent_relay_poll in the current turn until completion instead of ending the turn."]
       : []),
     "",
     "[4. Handshake check]",

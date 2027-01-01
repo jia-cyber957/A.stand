@@ -171,6 +171,13 @@ function summaryLines(snap, status) {
       `  sessionId=${sid} · last=${oneLine(snap.lastSummary || "(none)", 120)} · log=${logPath || "(none)"}`,
     ];
   }
+  if (status === "queued") {
+    const pos = Number.isFinite(Number(snap.queuePosition)) ? Number(snap.queuePosition) : "?";
+    return [
+      `[QUEUED] ${snap.jobId} (${labelOf(snap)}) · position=${pos}`,
+      `  sessionId=${sid} · waiting for concurrency slot (not started yet)`,
+    ];
+  }
   if (status === "completed") {
     return [
       `[COMPLETED] ${snap.jobId} (${labelOf(snap)}) · ${sec}s`,
@@ -193,6 +200,7 @@ function summaryLines(snap, status) {
 }
 
 function normalizeStatus(raw) {
+  if (raw === "queued") return "queued";
   if (raw === "completed") return "completed";
   if (raw === "failed" || raw === "error") return "error";
   if (raw === "interrupted" || raw === "cancelled" || raw === "canceled" || raw === "stopped") return "interrupted";
@@ -291,11 +299,11 @@ function main() {
     const snapshots = jobIds.map((jobId) => {
       const snap = readStatus(dataDir, jobId);
       const status = snap ? normalizeStatus(snap.status) : "waiting";
-      const hostExited = status === "running" && !isProcessAlive(snap.pid);
+      const hostExited = (status === "running" || status === "queued") && !isProcessAlive(snap.pid);
       return { jobId, snap, status, hostExited };
     });
     if (jobIds.length > 1 && snapshots.some(({ status, hostExited, snap }) =>
-      status === "error" || status === "interrupted" || (hostExited && isManualStop(snap)))) {
+      status === "error" || status === "interrupted" || (hostExited && (status === "queued" || isManualStop(snap))))) {
       const remaining = [];
       for (const { jobId, snap, status, hostExited } of snapshots) {
         if (!snap) {
@@ -303,7 +311,7 @@ function main() {
           continue;
         }
         printBlock(summaryLines(snap, hostExited ? "interrupted" : status));
-        if (status === "running" && !hostExited) remaining.push(jobId);
+        if ((status === "running" || status === "queued") && !hostExited) remaining.push(jobId);
       }
       if (remaining.length) {
         printBlock(["[REMAINING_JOBS]", rearmCommand({ ...liveOpts, dataDir, jobIds: remaining }, false)]);
@@ -335,6 +343,11 @@ function main() {
         return;
       }
       results.push(summaryLines(snap, hostExited ? "interrupted" : status));
+      if (status === "queued" && !hostExited) {
+        // Active blocker: queued jobs are not running yet, so never fire stall/long-run checks.
+        blockers.push({ kind: "queued", jobId });
+        continue;
+      }
       if (status !== "running" || hostExited) continue;
 
       if (snap.stallAlert?.reason && (!opts.rearm || Number(snap.stallAlert.at) >= startedAt || Date.now() - startedAt >= live.stallMs)) {

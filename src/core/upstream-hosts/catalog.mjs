@@ -29,7 +29,7 @@ function firstExisting(candidates) {
 // Host declarations below specify only differences from the common JSON/HTTP + stdio client.
 function host(id, root, {
   label = presetByKey(id)?.label || id, iconKey = id, mcpPath = path.join(root, "mcp.json"),
-  format = "json", container = "mcpServers", http, stdio = "command",
+  format = "json", container = "mcpServers", http, stdio = "command", toolTimeout,
   rules = ["AGENTS.md"], kind = "markdown", overrideWarnPath,
 } = {}) {
   return {
@@ -41,6 +41,7 @@ function host(id, root, {
     },
     rules: rules && { kind, paths: rules.map(file => path.join(root, file)) },
     skillsDir: path.join(root, "skills", A_STAND_KEY),
+    ...(toolTimeout && { toolTimeout: Object.freeze({ ...toolTimeout }) }),
     ...(overrideWarnPath && { overrideWarnPath }),
   };
 }
@@ -58,16 +59,19 @@ export function listHostDescriptors({ homeDir = os.homedir(), env = process.env 
   return [
     host("antigravity", gemini, {
       mcpPath: path.join(gemini, "mcp_config.json"), http: { urlKey: "serverUrl", fixed: { timeoutSeconds: 900 } },
+      toolTimeout: { key: "timeoutSeconds", unit: "s", value: 900 },
       rules: ["AGENTS.md", "GEMINI.md"],
     }),
     host("cursor", join(".cursor"), { rules: ["rules/a-stand.mdc"], kind: "cursor_mdc" }),
     host("codex", codex, {
       label: "Codex", mcpPath: path.join(codex, "config.toml"), format: "toml",
       http: { headersKey: "http_headers", fixed: { tool_timeout_sec: 900 } },
+      toolTimeout: { key: "tool_timeout_sec", unit: "s", value: 900 },
       overrideWarnPath: path.join(codex, "AGENTS.override.md"),
     }),
     host("claude-code", claude || join(".claude"), {
       mcpPath: path.join(claude || home, ".claude.json"), http: { type: "http", fixed: { timeout: 900000 } },
+      toolTimeout: { key: "timeout", unit: "ms", value: 900000 },
       rules: ["CLAUDE.md"],
     }),
     host("windsurf", windsurf, {
@@ -82,6 +86,7 @@ export function listHostDescriptors({ homeDir = os.homedir(), env = process.env 
     host("opencode", opencode, {
       mcpPath: path.join(opencode, "opencode.json"), container: "mcp", stdio: "opencode",
       http: { type: "remote", fixed: { enabled: true, timeout: 900000 } },
+      toolTimeout: { key: "timeout", unit: "ms", value: 900000 },
     }),
   ];
 }
@@ -133,10 +138,12 @@ export function hostTargets(descriptor) {
 export function buildMcpEntry(descriptor, { transport = "http", url = "", token = "", bridgeScript = "" } = {}) {
   const spec = descriptor.mcp;
   if (transport === "stdio") {
+    // Only the timeout applies to stdio tool calls; never leak HTTP url/header/type fields.
+    const timeoutField = descriptor.toolTimeout ? { [descriptor.toolTimeout.key]: descriptor.toolTimeout.value } : {};
     if (spec.stdio === "opencode") {
-      return { type: "local", command: ["node", bridgeScript, "--url", url, "--token", token], enabled: true };
+      return { type: "local", command: ["node", bridgeScript, "--url", url, "--token", token], enabled: true, ...timeoutField };
     }
-    return { command: "node", args: [bridgeScript, "--url", url, "--token", token] };
+    return { command: "node", args: [bridgeScript, "--url", url, "--token", token], ...timeoutField };
   }
   const http = spec.http;
   const entry = {};
@@ -227,4 +234,38 @@ export function inspectMcpEntry(descriptor, { mcpUrl = "", tokens = [] } = {}) {
   const entry = container?.[spec.key];
   if (entry === undefined) return { status: "missing" };
   return inspectJsonEntry(entry, mcpUrl, tokens);
+}
+
+/**
+ * Read the MCP tool timeout (in seconds) configured for THIS slot's owned `a-stand` entry.
+ * Fail-closed (`null`) on missing slot token, unknown host, foreign/conflicting/missing entry,
+ * parse errors or missing/invalid timeout fields. Never returns tokens or arbitrary config fields.
+ */
+export function readHostConfiguredToolTimeoutSec({ hostId, token, env = process.env, home = os.homedir() } = {}) {
+  try {
+    if (typeof token !== "string" || !token.trim()) return null;
+    const descriptor = findHostDescriptor(hostId, { homeDir: home, env: env || process.env });
+    if (!descriptor?.toolTimeout) return null;
+    const { key, unit } = descriptor.toolTimeout;
+    const read = readFileText(descriptor.mcp.path);
+    if (!read.ok) return null;
+    const owned = inspectMcpEntry(descriptor, { mcpUrl: "", tokens: [{ clientId: "self", token }] });
+    if (owned.status !== "configured") return null;
+    let raw;
+    if (descriptor.mcp.format === "toml") {
+      const info = inspectCodexTomlMcp(read.text);
+      if (info.status !== "present") return null;
+      const pattern = new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*([0-9]+(?:\\.[0-9]+)?)[ \\t]*(?:#.*)?$`, "m");
+      raw = info.body.match(pattern)?.[1];
+    } else {
+      const entry = JSON.parse(read.text)?.[descriptor.mcp.container]?.[descriptor.mcp.key];
+      if (!isPlainObject(entry)) return null;
+      raw = entry[key];
+    }
+    const value = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
+    const seconds = unit === "ms" ? value / 1000 : value;
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+  } catch {
+    return null;
+  }
 }

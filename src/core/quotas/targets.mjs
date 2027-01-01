@@ -1,5 +1,5 @@
 import { goAuthFile, goIdentity } from "./providers/opencode.mjs";
-import { codeBuddyLogin } from "./providers/codebuddy.mjs";
+import { codeBuddyLogins } from "./providers/codebuddy.mjs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +17,7 @@ import { quotaAccountLabel, quotaScope } from "./schema.mjs";
 import { CLI_QUOTAS, officialQuotaEngine } from "../cli-catalog/quotas.mjs";
 import { readCopilotLocalAccount } from "../cli-profiles/probes/copilot.mjs";
 import { copilotCredentialProof, credentialFingerprint, hashCredential, readJson, readText } from "./credential-files.mjs";
+import { codeBuddyIdentityHashes, qoderIdentityHashes } from "../plugins/account-anchors.mjs";
 
 /**
  * Account/credential target builder for the host quota channels.
@@ -135,9 +136,11 @@ export async function officialQuotaTargets(store, env = process.env, home = os.h
       provider === "amp" ? launchEnv.AMP_API_KEY : "";
     const qoderDirectory = provider === "qoder" || provider === "qoder-cn"
       ? profileDir || path.join(accountHome, "." + provider) : "";
-    if (qoderDirectory) files.push(path.join(qoderDirectory, ".auth", "user"));
-    const buddy = provider === "codebuddy" ? await codeBuddyLogin(accountHome) : null;
-    if (buddy) files.push(buddy.file);
+    const qoderAuthFile = qoderDirectory ? path.join(qoderDirectory, ".auth", "user") : "";
+    if (qoderAuthFile) files.push(qoderAuthFile);
+    const buddyLogins = provider === "codebuddy" ? await codeBuddyLogins(accountHome, launchEnv) : [];
+    const buddy = buddyLogins[0] || null;
+    for (const login of buddyLogins) files.push(login.file);
     const copilotProof = () => copilotCredentialProof(readCopilotLocalAccount(accountHome, launchEnv));
     const fingerprint = provider === "copilot" ? [] : await credentialFingerprint(files);
     const hasVerifiedFile = fingerprint.some(({ mtimeMs }) => typeof mtimeMs === "number");
@@ -160,8 +163,11 @@ export async function officialQuotaTargets(store, env = process.env, home = os.h
       return id ? hashCredential(`grok:${id}`) : "";
     };
     const readAccountIdentity = provider === "opencode" ? () => goIdentity(goFile) :
-      qoderDirectory ? async () => hashCredential(await readText(files.at(-1))) :
-      provider === "codebuddy" ? async () => (await codeBuddyLogin(accountHome))?.identity :
+      qoderDirectory ? async () => hashCredential(await readText(qoderAuthFile)) :
+      provider === "codebuddy" ? async () => {
+        const current = await codeBuddyLogins(accountHome, launchEnv);
+        return current.find((item) => item.identity === buddy?.identity)?.identity || current[0]?.identity || "";
+      } :
       provider === "minimax" ? miniMaxIdentity :
       provider === "doubao" ? () => readDoubaoQuotaIdentity({ root: doubaoRoot, readJson }) :
       provider === "amp" && !cliCredential ? ampIdentity :
@@ -214,9 +220,23 @@ export async function officialQuotaTargets(store, env = process.env, home = os.h
       const digest = hashCredential(typeof value === "string" ? value.trim() : "");
       if (digest && !bindingIdentities.includes(digest)) bindingIdentities.push(digest);
     };
+    const pushDigest = (digest) => {
+      if (/^[a-f0-9]{64}$/.test(digest || "") && !bindingIdentities.includes(digest)) bindingIdentities.push(digest);
+    };
     if (provider === "minimax") addBindingIdentity(miniMaxCredential?.token);
     if (provider === "deepseek") addBindingIdentity(deepSeekApiKey);
     if (provider === "kiro") addBindingIdentity(kiro?.accessToken);
+    // Host-verified stable account anchors alongside token digests let plugin readings from
+    // the same native account fuse onto this exact CLI card (uid / region / email proofs).
+    if (provider === "codebuddy" && buddy) {
+      for (const digest of codeBuddyIdentityHashes(buddy)) pushDigest(digest);
+    }
+    if (qoderDirectory) {
+      const qoderRaw = await readText(qoderAuthFile);
+      pushDigest(hashCredential(qoderRaw));
+      pushDigest(hashCredential(qoderRaw.trim()));
+      for (const digest of qoderIdentityHashes(qoderRaw, provider === "qoder-cn" ? "cn" : "global")) pushDigest(digest);
+    }
     // Hash only tenant-scoped, host-confirmed proofs. No labels, handles, or filesystem paths.
     const proof = provider==="minimax" ? hashCredential(miniMaxCredential?.token || "") :
       provider==="deepseek" ? hashCredential(deepSeekApiKey || "") :
@@ -224,7 +244,9 @@ export async function officialQuotaTargets(store, env = process.env, home = os.h
     const chargeGroup=accountVerified && proof ? quotaScope(JSON.stringify(["charge", provider, region, proof])) : "";
     return { ...target, ...(chargeGroup && {chargeGroup}),accountLabel, accountScope, accountVerified, stableAccountIdentity, verifyAccount, isBound, credentialStamp,
       ...(["amp", "grok", "codebuddy"].includes(provider) ? { credentialFiles: files } : {}),
-      bindingIdentities, ...(goFile && { goFile, goAccount: accountIdentity }), ...(qoderDirectory && { qoderDirectory }), ...(buddy && { buddyIdentity: buddy.identity }),
+      bindingIdentities, ...(goFile && { goFile, goAccount: accountIdentity }), ...(qoderDirectory && { qoderDirectory }),
+      ...(buddy ? { buddyIdentity: buddy.identity, accountRegion: buddy.region } : {}),
+      ...(qoderDirectory ? { accountRegion: provider === "qoder-cn" ? "cn" : "global" } : {}),
       home: accountHome, env: launchEnv, localAppData,
       hasApiKey: Boolean(deepSeekApiKey), deepSeekAccount, isolated,
       ...(provider === "doubao" ? { doubaoHint: !doubaoAccount?.cookie ? (doubaoAccount ? "session" : "missing") : "", root: doubaoRoot, doubaoUid: doubaoAccount?.uid || "",

@@ -11,7 +11,7 @@ import { describeDispatchFailure } from "./dispatch.mjs";
 import { modelCooldown, modelHasRunnableAccount } from "./cli-account-rotation.mjs";
 import { buildLocalHandoffBrief } from "./handoff-brief.mjs";
 import { attachTurnSigToJob } from "./job-activity.mjs";
-import { applyTurn1CustomRules, applyTurn1IsolationGuard, buildSoftSteerPrompt } from "./prompt.mjs";
+import { applyTurn1CustomRules, applyTurn1IsolationGuard, buildSoftReadOnlyPromptBlock, buildSoftSteerPrompt } from "./prompt.mjs";
 import { channelFailureLabel } from "./quota.mjs";
 import { formatMappedDriveSandboxHint } from "./worktree.mjs";
 import { resumeTurnPlan, sessionBindingFailure, sessionResumeFailure } from "./session-binding.mjs";
@@ -74,9 +74,13 @@ export function createAskTurnMethods(ops) {
           let sessionMismatch = false;
           let settleAccount;
           try {
-            const renderPrompt = (task, firstTurn) => worktreeHint + applyTurn1IsolationGuard(
-              applyTurn1CustomRules(task, ops(this).roleTurn1Rules(roleCfg, role, firstTurn), firstTurn), firstTurn
-            );
+            const renderPrompt = (task, firstTurn) => {
+              const softRo = effectiveSandbox === "read-only" && engine?.descriptor?.capabilities?.readOnlySoftFallback === true;
+              const guard = applyTurn1IsolationGuard(
+                applyTurn1CustomRules(task, ops(this).roleTurn1Rules(roleCfg, role, firstTurn), firstTurn), firstTurn
+              );
+              return `${softRo ? `${buildSoftReadOnlyPromptBlock()}\n\n` : ""}${worktreeHint || ""}${guard}`;
+            };
             const turnOptions = {
               cwd: effectiveCwd,
               role,
@@ -172,6 +176,7 @@ export function createAskTurnMethods(ops) {
               continue;
             }
             job.resolvedModel = res.resolvedModel || model.name;
+            job.modelDisplayName = ops(this).formatJobModelDisplay?.(job) || job.modelDisplayName || model.displayName || model.name || job.engine;
             job.appliedEffort = res.appliedEffort || job.requestedEffort;
             job.reused = Boolean(res.reused);
             job.resumedFromDisk = Boolean(res.resumedFromDisk);
@@ -208,7 +213,7 @@ export function createAskTurnMethods(ops) {
                 engine: engineId,
           modelId:model.id, queueKey:model.queueKey,
                 profileId: job.quotaTarget.profileId,
-                modelDisplayName: model.name,
+                modelDisplayName: job.modelDisplayName,
                 resolvedModel: res.resolvedModel,
                 effort: effort || roleCfg.effort || "medium",
                 title: explicitTitle || existing?.title || sessionTitle,
@@ -396,17 +401,21 @@ export function createAskTurnMethods(ops) {
                 if (!nextEngine) continue;
                 const nextReservation = ops(this).reserveCliBucket(cand);
                 if (nextReservation.blocked) continue;
-                const prevName = job.modelDisplayName || model.name || model.id;
-                const nextName = ops(this).displayModelName(cand);
+                const prevName = ops(this).formatJobModelDisplay?.(job) || job.modelDisplayName || model.name || model.id;
+                const nextName = ops(this).displayModelName?.(cand) || cand.displayName || cand.name || cand.modelName || cand.id;
+                const fromRaw = model.modelName || model.name || model.id;
+                const toRaw = cand.modelName || cand.name || cand.id;
                 job.fallbackChain = [
                   ...(Array.isArray(job.fallbackChain) ? job.fallbackChain : []),
                   {
                     kind: "queue-failover",
                     fromEngine: engineId,
-                    fromModelName: model.modelName || model.name || model.id,
+                    fromModelName: prevName,
+                    fromRawModelName: fromRaw,
                     fromModelId: model.id,
                     toEngine: cand.engine,
-                    toModelName: cand.modelName || cand.name || cand.id,
+                    toModelName: nextName,
+                    toRawModelName: toRaw,
                     toModelId: cand.id,
                     ...(cand.channelId && { channelId: cand.channelId }),
                     reason: diagnostic,

@@ -20,8 +20,8 @@ export function pagination(url) {
   return { limit: integer('limit', 120, 500), offset: integer('offset', 0, 100000) };
 }
 
-const SESSION_FIELDS = ['sessionId', 'role', 'slot', 'title', 'engine', 'modelId', 'cwd', 'turns',
-  'contextPct', 'createdAt', 'updatedAt', 'lastActivityAt', 'status'];
+const SESSION_FIELDS = ['sessionId', 'role', 'slot', 'title', 'engine', 'modelId', 'modelDisplayName', 'resolvedModel',
+  'cwd', 'turns', 'contextPct', 'createdAt', 'updatedAt', 'lastActivityAt', 'status'];
 
 export async function handleLazyState(ctx, req, res, url, segments) {
   if (req.method !== 'GET' || segments.length !== 2) return false;

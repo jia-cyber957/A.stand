@@ -156,6 +156,7 @@ test("universal-acp: set_mode refusal throws READ_ONLY_MODE_REJECTED and prompt 
   assert.ok(error, "turn must reject");
   assert.match(error.message, /\[READ_ONLY_MODE_REJECTED\]/);
   assert.equal(error.code, "READ_ONLY_MODE_REJECTED");
+  assert.match(error.message, /mode refused by engine/, "set_mode error must not be masked by config fallback error");
   assert.match(log, /^set_mode:plan$/m);
   assert.match(log, /^set_config:mode=plan$/m, "config option fallback is attempted after set_mode refusal");
   assert.equal((log.match(/^prompt$/gm) || []).length, 0, "session/prompt call count must be 0");

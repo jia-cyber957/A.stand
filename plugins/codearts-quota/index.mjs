@@ -89,16 +89,18 @@ async function signedGet(host, auth, name, resource, extra = {}) {
   return host.http.fetch(`https://${name}${resource}`, { headers, redirect: "error" });
 }
 
-async function readQuota(host) {
-  const auth = credential(await host.credentials.get("sts"));
-  if (!auth || auth.expired) return { status: "unauthenticated",
-    lastError: { code: auth?.expired ? "credential_expired" : "credential_missing", slot: "sts" } };
+async function readQuota(host, slot = "sts") {
+  const match = /^acct:sts:([a-f0-9]{12,64})$/.exec(slot);
+  const meta = { slot, ...(match ? { accountKey: match[1], accountLabel: "账号·" + match[1].slice(0, 6) } : {}) };
+  const auth = credential(await host.credentials.get(slot));
+  if (!auth || auth.expired) return { status: "unauthenticated", ...meta,
+    lastError: { code: auth?.expired ? "credential_expired" : "credential_missing", slot } };
   const region = auth.international ? "global" : "cn";
   const stats = await signedGet(host, auth, auth.international ? INTL : CN, SNAP, {
     "Agent-Type": "PromptCenter", "X-Language": auth.international ? "en-us" : "zh-cn",
   });
-  if ([401, 403].includes(stats.status)) return { region, status: "unauthenticated" };
-  if (!stats.ok) return { region, status: "error" };
+  if ([401, 403].includes(stats.status)) return { region, status: "unauthenticated", ...meta };
+  if (!stats.ok) return { region, status: "error", ...meta };
   let benefits;
   if (!auth.international) {
     try {
@@ -106,9 +108,32 @@ async function readQuota(host) {
       if (balance.ok) benefits = await balance.json();
     } catch {}
   }
-  return { region, ...parseCodeArtsUsage(await stats.json(), benefits) };
+  return { region, ...parseCodeArtsUsage(await stats.json(), benefits), ...meta };
 }
 
 export async function quota(host) {
-  return { ...await readQuota(host), engineId: "codearts" };
+  let listed = [];
+  if (typeof host.credentials.list === "function") {
+    listed = await host.credentials.list().catch(() => []);
+  }
+  listed = Array.isArray(listed) ? listed : [];
+  const anchored = listed.filter((slot) => /^acct:sts:[a-f0-9]{12,64}$/.test(slot)).sort();
+  let legacy = listed.includes("sts");
+  if (!legacy && !anchored.length) {
+    // Backward-compatible hosts (or minimal in-process test hosts) without list/has.
+    legacy = typeof host.credentials.has === "function" ? Boolean(await host.credentials.has("sts")) : true;
+  }
+  const slots = [...(legacy ? ["sts"] : []), ...anchored];
+  const results = [];
+  for (const slot of slots) {
+    try {
+      results.push({ ...await readQuota(host, slot), engineId: "codearts" });
+    } catch (error) {
+      results.push({ slot, status: "error", engineId: "codearts",
+        lastError: { code: error?.pluginCode || "credential_missing", slot } });
+    }
+  }
+  if (!results.length) return { snapshots: [], status: "unauthenticated", lastError: { code: "credential_missing" } };
+  if (results.length === 1) return results[0];
+  return { snapshots: results, status: results.some((row) => row.windows?.length) ? "ok" : "unauthenticated" };
 }

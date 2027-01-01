@@ -29,10 +29,12 @@ export const HOST_NOT_INSTALLED = "HOST_NOT_INSTALLED";
 export const HOST_UNKNOWN = "HOST_UNKNOWN";
 
 const CODEX_WAKE_CLAUSE = [
-  "> **Codex 上游无后台自动唤醒**：派发后台长任务后，必须在当前回复主动提醒用户",
-  "> 「后台子任务正在运行，稍后请发一句『继续』以拉取结果」。",
-  "> Codex never starts a new turn when a background job finishes — ask the user to send one",
-  "> short \"continue\" message to pull the result.",
+  "> **Codex Mode B（mcp_long_poll）长轮询契约**：Codex 无后台自动唤醒；子任务未完结或返回 check-in 时，必须留在当前轮次持续调用 `agent_relay_poll` 拉取直到完成",
+  "> （宿主工具超时 900s 时单次阻塞上限可达 600–800s，以 status 的 `defaultBlockingWaitSec` / `maxBlockingWaitSec` 为准）。",
+  "> 已有工具句柄（cell/handle）仍在运行时原地等待该句柄，切勿结束本轮干等、切勿重复派单，也切勿使用门铃或 `wait-job.mjs`（门铃仅限 Mode A `terminal_doorbell` 宿主）。",
+  "> Scoped `recover`/`ack` 仅用于用户主动发起的跨会话恢复。",
+  "> Mode B (`mcp_long_poll`) on Codex: stay in `agent_relay_poll` long-poll in the current turn until jobs finish (single waits up to 600–800s on 900s-timeout hosts);",
+  "> wait on existing cell/tool handles instead of re-dispatching duplicates, and never run a doorbell / `wait-job.mjs` (doorbells are Mode A `terminal_doorbell` only).",
 ].join("\n");
 
 const FALLBACK_RULES = "# A.stand Delegation Gate\n\nDelegate to `oracle` / `hephaestus` via `agent_relay_ask`.\n";

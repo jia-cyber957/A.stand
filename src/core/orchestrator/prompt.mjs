@@ -31,6 +31,18 @@ export function applyTurn1IsolationGuard(prompt, isFirstTurn) {
  * Continuation prompt for a non-Codex soft steer: the live turn was gracefully interrupted so the
  * lead agent could correct course, and the same session resumes with the correction applied.
  */
+const SOFT_READ_ONLY_PROMPT_BLOCK = [
+  "[Strict Read-Only Task]",
+  "This is a strict read-only task. Inspect files and code only.",
+  "Never create, edit, modify, or delete any files, and never execute shell commands.",
+  "Return all of your findings, analysis, and recommendations as text only.",
+  "[/Strict Read-Only Task]",
+].join("\n");
+
+export function buildSoftReadOnlyPromptBlock() {
+  return SOFT_READ_ONLY_PROMPT_BLOCK;
+}
+
 export function buildSoftSteerPrompt(message, partialText = "") {
   const correction = String(message || "").trim();
   const progress = String(partialText || "").trim().slice(-1200);

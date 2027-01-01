@@ -90,11 +90,11 @@ Please include: affected version/commit, your OS and Node.js version, the extern
 
 ## 5. Scope / 适用范围
 
-**In scope**: A.stand's own code — the v2 daemon & MCP HTTP server (`src/daemon/*`), orchestrator, store/secrets handling, engine adapters (`src/engines/*`), the claim that the zero-mutation guarantee is upheld, secret leakage in UI payloads/logs, sandbox-flag bypasses, and worktree boundary escapes.
+**In scope**: A.stand's own code — the daemon & MCP HTTP server (`src/daemon/*`), orchestrator, store/secrets handling, engine adapters (`src/engines/*`), the claim that the zero-mutation guarantee is upheld, secret leakage in UI payloads/logs, sandbox-flag bypasses, and worktree boundary escapes.
 
 **Out of scope**: vulnerabilities in the upstream engines themselves (report those to OpenAI Codex, Anthropic Claude Code, DeepSeek Harness, and Google Antigravity respectively); the behavior of models you deliberately connect (prompt injection originating from repository content you give a subagent); and issues that require pre-existing full local access to the machine's user account.
 
-**范围内**：A.stand 自身代码 —— v2 守护进程与 MCP HTTP 服务（`src/daemon/*`）、编排器、存储与密钥处理、引擎适配器（`src/engines/*`）、零侵入保证被破坏、UI 载荷或日志中的密钥泄漏、沙箱参数绕过、worktree 边界逃逸。
+**范围内**：A.stand 自身代码 —— 守护进程与 MCP HTTP 服务（`src/daemon/*`）、编排器、存储与密钥处理、引擎适配器（`src/engines/*`）、零侵入保证被破坏、UI 载荷或日志中的密钥泄漏、沙箱参数绕过、worktree 边界逃逸。
 
 **范围外**：上游引擎自身的漏洞（请分别报告给 OpenAI Codex、Anthropic Claude Code、DeepSeek Harness、Google Antigravity）；你主动连接的模型的行为（例如来自仓库内容的提示注入）；以及需要预先获得本机用户账户完全访问权限才能触发的问题。
 

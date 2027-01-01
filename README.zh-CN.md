@@ -2,7 +2,7 @@
   <img src="./plugin/assets/logo.png?v=2" width="112" alt="A.stand" />
 </p>
 
-<h1 align="center">A.stand <sup>v2</sup></h1>
+<h1 align="center">A.stand</h1>
 
 <p align="center">
   <strong>把 21 个官方 AI 编码 CLI 预设，变成 8 类上游 MCP 宿主的常驻、隔离子 Agent</strong><br/>
@@ -23,7 +23,7 @@
 > **最省事的安装法：直接让你的 AI 帮你装。**
 > 把下面这句话发给你的 **Antigravity / Claude Code / Cursor / Codex** 等任意 MCP 宿主：
 > ```text
-> 请先阅读 https://github.com/jia-cyber957/A.stand 中的 AGENT_INSTALL.md，帮我安装并启动 A.stand v2，接入我当前的 MCP 客户端，并引导我配置模型供应商与队列。
+> 请先阅读 https://github.com/jia-cyber957/A.stand 中的 AGENT_INSTALL.md，帮我安装并启动 A.stand，接入我当前的 MCP 客户端，并引导我配置模型供应商与队列。
 > ```
 > 它会按 [AGENT_INSTALL.md](./AGENT_INSTALL.md) 完成环境探测、构建启动、MCP 接入、规则与 Skill 落位，并在每一步需要你确认时停下来询问。
 
@@ -31,7 +31,7 @@
 
 ## 它解决什么问题？
 
-A.stand v2 是**一个常驻本机的桌面控制台 + 本地 HTTP 守护进程**（默认只监听 `127.0.0.1:3426`）。它把你机器上已经安装、已经登录的官方 AI 编码 CLI，统一变成可以被**任意 MCP 宿主**调用的持久化子 Agent：
+A.stand 是**一个常驻本机的桌面控制台 + 本地 HTTP 守护进程**（默认只监听 `127.0.0.1:3426`）。它把你机器上已经安装、已经登录的官方 AI 编码 CLI，统一变成可以被**任意 MCP 宿主**调用的持久化子 Agent：
 
 - **主上下文保持干净**：子 Agent 读几十个文件、反复改代码、滚 200K+ token 的工具输出，全部隔离在子 Agent 自己的进程里；Lead Agent 只收到 **1–3K 的精炼总结**，主对话不变脏、不变慢。
 - **真缓存，不是估算**：同任务凭 `sessionId` 续接，跨重启仍能命中上下文；实测 **95%–99.8% Prompt Cache**，命中率直接读取上游真实计费字段（Codex / DeepSeek / Anthropic / `dsh` 投影缓存与压缩日志）。
@@ -46,38 +46,38 @@ A.stand v2 是**一个常驻本机的桌面控制台 + 本地 HTTP 守护进程*
 
 ### 模型供应商：三组布局、共享额度微件与 API 渠道
 
-![A.stand v2 模型供应商：队列在用、按额度读数分组的已登录区、未登录区、API 渠道与左下角共享额度微件](docs/screenshots/v2-providers.png)
+![A.stand 模型供应商：队列在用、按额度读数分组的已登录区、未登录区、API 渠道与左下角共享额度微件](docs/screenshots/v2-providers.png)
 
 CLI 卡片按 **队列在用（In queue）**、**已登录（Signed in）**（内部再按有无真实额度读数用「以下已登录 · 无额度接口」分隔线分上下两段）、**未登录（Not signed in）** 三组排布，下方是 OpenAI 兼容 API 渠道。卡片统一使用圆形四态额度微件、来源徽标（原生 / 插件）与多账号槽位（主 / 备1）；点击 `N 个模型 ›` 直达 CLI 详情（模型白名单与单 CLI「重新获取模型」）。左下角侧栏常驻共享队列额度微件。
 
 ### 极简插件列表 + 凭据驱动的管理抽屉
 
-![A.stand v2 插件页：极简本地插件列表、状态胶囊与打开的管理抽屉](docs/screenshots/v2-plugins.png)
+![A.stand 插件页：极简本地插件列表、状态胶囊与打开的管理抽屉](docs/screenshots/v2-plugins.png)
 
 插件仅从本地加载，并把读取到的额度汇入模型供应商、左下角与托盘小窗。单行列表只保留图标、名称版本、来源标签、状态胶囊与开关；点击任意行打开右侧**管理抽屉**，处理浏览器授权、按白名单域名注入的加密凭据、`.info` 导入、测试与目录同步。权限授予严格绑定审阅时的包摘要与权限指纹。
 
 ### 角色与队列：双角色均可写、策略栏与梯队控制
 
-![A.stand v2 角色与队列：策略栏、白泽与祝融优先级队列、梯队与额度微件](docs/screenshots/v2-roles.png)
+![A.stand 角色与队列：策略栏、白泽与祝融优先级队列、梯队与额度微件](docs/screenshots/v2-roles.png)
 
-通过顶部策略栏切换 **均衡主力**、**全线顶配**、**免费优先** 或自建策略。每个模型行支持 T1–T4 梯队、账号槽位绑定、冷却状态与圆形额度微件；叠加按条目并发限制与默认关闭的低内存保护开关（`memoryProtectionEnabled`）。
+通过顶部策略栏切换 **均衡主力**、**全线顶配**、**免费优先** 或自建策略。每个模型行支持 T1–T4 梯队、账号槽位绑定、冷却状态与圆形额度微件；底层采用清晰的**三层并发模型**（全局 `maxConcurrency` + `defaultEntryConcurrency` 默认 `2` + 跨角色共享条目覆盖），配套有界 FIFO（20 条）满载自动排队与默认关闭的低内存保护开关（`memoryProtectionEnabled`）。
 
 ### 实时任务：项目自动归组、真实缓存与隐私打码
 
-![A.stand v2 实时任务：按项目归组任务、可折叠步骤、97.3% 真实缓存、最终 Markdown 回复与已打码](docs/screenshots/v2-activity.png)
+![A.stand 实时任务：按项目归组任务、可折叠步骤、97.3% 真实缓存、最终 Markdown 回复与已打码](docs/screenshots/v2-activity.png)
 
 左侧按「项目目录 + 上游来源」客观归组任务；右侧展示角色、模型路由、真实 **Prompt Cache 命中率**（如 `97.3%`，直接来自上游计费字段）、可折叠步骤组（`编辑了 N 个文件 · 运行了 N 条命令`）与 Markdown 最终回复。顶栏 **已打码（Mask）** 一键模糊账号、密钥与接口地址，方便安全分享。
 
 ### 已接上游：8 类宿主声明 + HTTP / stdio MCP
 
-![A.stand v2 已接上游：已连接客户端、主脑档位切换与一键本机宿主适配卡片](docs/screenshots/v2-clients.png)
+![A.stand 已接上游：已连接客户端、主脑档位切换与一键本机宿主适配卡片](docs/screenshots/v2-clients.png)
 
 为每个上游生成独立令牌槽位，支持 **强主脑 / 普通主脑** 档位切换与一键复制 AI 接入 Prompt。下方「本机 AI 宿主一键适配」基于 8 个内置宿主声明做只读探测，提供显式的 **一键配置 / 一键更新 / 安全剥离 / Prompt 兜底** 按钮——遇到冲突绝不自动覆盖。
 
 ### Windows 托盘浮窗：与主窗口完全一致的共享额度微件
 
 <p align="center">
-  <img src="docs/screenshots/v2-tray.png" width="380" alt="A.stand v2 托盘浮窗：全局调度开关、共享四格队列额度微件与运行中任务" />
+  <img src="docs/screenshots/v2-tray.png" width="380" alt="A.stand 托盘浮窗：全局调度开关、共享四格队列额度微件与运行中任务" />
 </p>
 
 托盘浮窗（桌面壳内路由 `/?view=tray-popover`）与主窗口左下角复用**同一个额度微件渲染器、同一套在队过滤与账号+区域去重、同一份隐私打码与主题状态**。桌面壳中浮窗为紧贴托盘图标的 `360px` 紧凑卡片。
@@ -119,7 +119,7 @@ npm run package:desktop
 - Windows 10/11 + WebView2（桌面托盘包）。
 - 至少一个已安装并已登录的官方 CLI，或一条 OpenAI 兼容 API 渠道。
 
-> **v2 不再依赖旧的独立插件安装脚本。** 任意 MCP 宿主都可通过 Streamable HTTP 或内置 stdio 桥直连本地守护进程，也可直接使用控制台内置的宿主接入流程。
+> **不再依赖旧的独立插件安装脚本。** 任意 MCP 宿主都可通过 Streamable HTTP 或内置 stdio 桥直连本地守护进程，也可直接使用控制台内置的宿主接入流程。
 
 ### 第 2 步：上游怎么接
 
@@ -135,7 +135,7 @@ A.stand 为 **8 家上游宿主**内置了声明式描述符（`src/core/upstrea
 **受控发现、一键配置与双唤醒模式**
 
 - **只读发现与冲突保护**：探测只读取配置并给出 `missing` / `configured` / `outdated` / `conflict`，不写任何文件。只有你显式点击「一键配置 / 更新」时，才会在备份与原子写入保护下更新 `a-stand` MCP 条目、`<!-- a-stand:start --> ... <!-- a-stand:end -->` 标记规则块和 `skills/a-stand/` 目录；外部指向冲突或损坏配置一律报 `conflict` 并拒绝覆盖。
-- **两种统一唤醒模式**：**Mode A `terminal_doorbell`** 面向具备终端门铃能力的宿主（Antigravity / Claude Code）且开启异步后台模式（Async Background Mode）——`agent_relay_ask` 省略 `waitSec` 时立即异步返回 jobId 并附零 Token 的 `wait-job.mjs` 门铃，任务完成由门铃唤醒原对话。**Mode B `mcp_long_poll`** 面向其余所有 MCP 宿主（含 Codex / Cursor / Windsurf / WorkBuddy）或未开启异步模式时——省略 `waitSec` 默认走有上限的阻塞等待（最长 120 秒），或 `waitSec: 0` 异步发射后用 `agent_relay_poll` 拉取结果，**不承诺后台自动唤醒**。优先级：槽位显式覆盖 > 异步开关关闭 > 宿主门铃能力。
+- **两种统一唤醒模式**：服务端统一锁定 `batch` 聚合唤醒。**Mode A `terminal_doorbell`** 面向具备终端门铃能力的宿主（Antigravity / Claude Code）且开启异步后台模式（Async Background Mode）——`agent_relay_ask` 省略 `waitSec` 时立即异步返回 jobId 并附零 Token 的 `wait-job.mjs` 门铃，任务完成由门铃唤醒原对话。**Mode B `mcp_long_poll`** 面向其余所有 MCP 宿主（含 Codex / Cursor / Windsurf / WorkBuddy）或未开启异步模式时——省略 `waitSec` 默认走有上限的阻塞等待（默认最长 120 秒，长超时宿主最高可放宽至 800 秒并附防重复派单提示），或 `waitSec: 0` 异步发射后用 `agent_relay_poll` 拉取结果，**不承诺后台自动唤醒**。优先级：槽位显式覆盖 > 异步开关关闭 > 宿主门铃能力。
 
 **手动配置：Streamable HTTP**
 
@@ -186,7 +186,7 @@ node dist/stdio-bridge.mjs --url http://127.0.0.1:3426/mcp --token <YOUR_TOKEN>
 
 ### 第 3 步：模型供应商怎么弄
 
-A.stand v2 支持 **21 个官方本地 AI 编码 CLI 预设**：**3 个内置引擎 + 18 个官方扩展预设**（合计 1 个 `app-server`、1 个 `stream-json`、17 个 ACP、2 个 Headless），另支持自定义 ACP / Headless CLI 与任意 OpenAI 兼容 API 渠道。
+A.stand 支持 **21 个官方本地 AI 编码 CLI 预设**：**3 个内置引擎 + 18 个官方扩展预设**（合计 1 个 `app-server`、1 个 `stream-json`、17 个 ACP、2 个 Headless），另支持自定义 ACP / Headless CLI 与任意 OpenAI 兼容 API 渠道。
 
 | CLI / 渠道 | 协议 / 容器 | 命令 / 典型登录方式 |
 | :--- | :--- | :--- |
@@ -206,7 +206,7 @@ A.stand v2 支持 **21 个官方本地 AI 编码 CLI 预设**：**3 个内置引
 | **Qwen Code** | ACP | `qwen` |
 | **Gemini CLI** | ACP | `gemini` |
 | **Cursor CLI** | ACP | `cursor-agent login` |
-| **豆包 CLI**（Doubao CLI） | ACP（`doubao acp serve`） | `doubao login --qr=png` |
+| **豆包 CLI**（Doubao CLI） | ACP（`doubao acp serve`，软只读对齐） | `doubao login --qr=png` |
 | **GitHub Copilot CLI** | ACP | `npm install -g @github/copilot` → `copilot login` |
 | **Amp CLI** | Headless（`amp -x`） | `npm install -g @sourcegraph/amp` → `amp login` |
 | **Grok CLI** | ACP（`grok agent stdio`） | 官方安装器 → `grok login` |
@@ -224,9 +224,9 @@ A.stand v2 支持 **21 个官方本地 AI 编码 CLI 预设**：**3 个内置引
 
 **角色与队列、故障顺延边界与进程预算**
 
-- **双角色均可写**：白泽（Oracle）与祝融（Hephaestus）都默认 `workspace-write` + 同目录写互斥；开启 Git Worktree 并行写后可拆到互不重叠的文件集（分支 `astand/<jobId>`）；显式传 `sandbox: "read-only"` 可强制只读并收紧续接权限。
+- **双角色均可写**：白泽（Oracle）与祝融（Hephaestus）都默认 `workspace-write` + 同目录写互斥；开启 Git Worktree 并行写后可拆到互不重叠的文件集（分支 `astand/<jobId>`），受管 `~/.astand/worktrees/` 终态超 24 小时后后台静默自动清理；显式传 `sandbox: "read-only"` 可强制只读并收紧续接权限。
 - **队列顺延与档位 API 保底严格分离**：同一模型的多账号轮换处理确认硬限额，不换模型质量。全新非固定会话（未传 `sessionId`/`resumeJobId`）、未产生任何工具或输出副作用、且未关闭 `autoFallbackOnLimit` 时，模型不可用或执行前失败可按角色队列顺序顺延到下一个满足白名单、渠道启用、非冷却与条目并发上限的健康备选；固定会话、已产生副作用的轮次与 Codex 原生审查绝不跨模型重放。独立的用户预选 **T1/T2/T3 API 保底**（`apiFallbacks`）仅在明确限额/限流证据下触发——T4、401 鉴权失败、手动冷却、插件估算绝不触发，`fallbackChain` 明确区分两条路径。
-- **自适应进程预算与 OS 内存水位护栏**：全局默认并发取 `min(逻辑 CPU 数, 总内存 GB 向下取整 / 3)` 并夹在 `[1, 12]`（硬上限 `1–16`）。按队列条目并发（`cliConcurrencyLimits` 按条目键计数，旧渠道/CLI 覆盖键不再生效）精确限制单个模型条目而非整个 CLI 一刀切。长连接进程共用**双通道预算池**：业务通道（`business`）跑真实派单，探测通道（`probe`）跑模型/健康/额度探测且只能回收探测槽、绝不抢占业务槽。零子进程 OS 内存水位守卫每 15 秒采样（绿 / 黄 / 红三档），黄/红水位下后台探测主动延后，红水位拦截重型新进程拉起。低内存保护开关 `memoryProtectionEnabled` **默认关闭**；本机内存压力或进程预算类故障（`SYSTEM_MEMORY_PRESSURE`、`PROCESS_BUDGET_BUSY`）一律豁免模型连败熔断与冷却，不误伤模型健康。
+- **三层并发、有界 FIFO 排队与 OS 内存水位护栏**：全局默认并发取 `min(逻辑 CPU 数, 总内存 GB 向下取整 / 3)` 并夹在 `[1, 12]`（硬上限 `1–16`），叠加 `defaultEntryConcurrency`（默认 `2`）与跨角色共享的独立条目覆盖（`cliConcurrencyLimits`，移除策略内并发配置）。状态透出实时 `freeSlots`，满载新派单自动进入有界 FIFO（20 条）队列等待槽位释放后自动顶补。长连接进程共用**双通道预算池**（`business` 业务通道与隔离 `probe` 探测通道）。零子进程 OS 内存水位守卫每 15 秒采样（绿 / 黄 / 红三档）；低内存保护开关 `memoryProtectionEnabled` **默认关闭**，本机内存压力或进程预算类故障（`SYSTEM_MEMORY_PRESSURE`、`PROCESS_BUDGET_BUSY`）一律豁免模型连败熔断与冷却。
 - **多窗口隔离、恢复沙箱收紧与版本化回执**：每个 MCP HTTP 会话注入 `mcpSessionId`，隔离同 `clientId` 多窗口的幂等键、`status.activeJobs` 归属与省略 `jobId` 的 `interrupt`/`steer` 作用域（`poll`/`recover`/`ack` 强制校验 `clientId`）。任务登记统一收敛到 `admission.mjs`（初始状态先落盘再入运行表与写锁）。`resumeJobId` 续接取检查点沙箱、显式 `sandbox` 入参与当前全局授权上限的**最严交集**；仅内置 Codex 支持通过 `thread/resume` 重新设置沙箱，其余引擎在续接需要降权时会在**派单前直接拒绝**（`unsafe_resume` / `[RESUME_SANDBOX_UNSUPPORTED]`），绝不启动进程且原样保留检查点。版本化 **`result_ack`** 回执记录 Lead 实际读到的 `outputVersion`（同版本重复 ACK 幂等返回原回执，新版本单调推进），与 **`user_accept`**（用户最终验收，首个生效）严格区分。
 
 ### 第 4 步：MCP 工具、Skills 与插件协作
@@ -261,7 +261,7 @@ MCP 同样不开放 CLI 安装、账号删除或任何明文密钥读取。
 **极简插件（`插件`）与凭据驱动管理**
 
 - **本地优先与极简导入**：`已启用 X / 共 Y 个 · 仅本地加载`。支持导入本地**文件夹或 `.zip` 压缩包**；绑定本地源目录后可一键 **同步本地目录 / 立即同步**；行尾开关直接启停。状态胶囊如实反映凭据诉求（`已就绪`、`自动复用 CLI`、`可选凭据`、`需浏览器授权`、`需配置凭据`、`需允许本地签名`、`需登录 CLI`、`未启用`、`读取异常`）。
-- **凭据驱动的管理抽屉**：展示运行状态、本地来源、白名单域名与关联账号（打码态自动隐藏），并按插件声明渲染凭据控件：浏览器 OAuth（`authorizationOptions`——凭据由宿主存入本地加密库并按白名单域名代注入请求头，插件进程不接触明文 token），或手动凭据槽（支持 `.info` 导入与 `localSign` 本地签名提示），底部提供测试、立即同步与卸载按钮。
+- **凭据驱动的管理抽屉**：展示运行状态、本地来源、白名单域名与关联账号（打码态自动隐藏），支持**全插件多账号凭据锚定与原生 CLI 自动匹配防覆盖**，并按插件声明渲染凭据控件：浏览器 OAuth（`authorizationOptions`——凭据由宿主存入本地加密库并按白名单域名代注入请求头，插件进程不接触明文 token），或手动凭据槽（支持 `.info` 导入与 `localSign` 本地签名提示），底部提供测试、立即同步与卸载按钮。
 - **绑定已审阅字节的权限授予**：预览阶段计算包 `digest` 与权限指纹并签发短时效 `previewToken`；安装或目录同步时会重新读取包并核对两者，若自审阅后被改动则直接拒绝（`Plugin source changed since review`）。特殊权限（本地签名 `localSign`、跨 CLI 访问）与新增权限必须显式确认（`confirmedSpecial`）。凭据只存本地加密库，绝不写入 `settings.json` 或 MCP 返回值。
 
 ---
@@ -274,7 +274,7 @@ MCP 同样不开放 CLI 安装、账号删除或任何明文密钥读取。
   │  每个上游独立 Bearer Token · 每会话 mcpSessionId 隔离归属
   ▼
 A.stand 常驻守护进程（仅监听 127.0.0.1）
-  ├── 桌面控制台（Tauri 2 托盘 + WebView2 / 浏览器）+ 共享额度微件（左下角 = 托盘）
+  ├── 桌面控制台（Tauri 2 托盘 + React 19 / TypeScript / Vite 6 离线单包）+ 共享额度微件（左下角 = 托盘）
   ├── 7 个 MCP 工具：3 核心（ask 含 mode=review、poll、session）+ 4 受控管理
   ├── 统一上游契约（只读发现 · 受控一键配置 · 双唤醒模式）
   ├── 调度核心（统一准入与写锁 · 队列/冷却 · 独立 T1–T3 API 保底 · 门铃 · 恢复）
@@ -309,7 +309,7 @@ node scripts/check-adapters.mjs
 # 7 个 MCP 工具面、审查并入与脱敏回归（进程内临时端口，30s 看门狗）
 node --test scripts/test-mcp-7-tools.mjs
 
-# v2 守护进程 / 多 CLI / 恢复链路 E2E
+# 守护进程 / 多 CLI / 恢复链路 E2E
 npm run test:v2
 
 # 协议契约检查

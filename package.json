@@ -1,6 +1,6 @@
 {
   "name": "agent-relay",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Zero-mutation multi-AI persistent subagent broker for Antigravity — native Codex, Claude Code, Antigravity CLI, and DeepSeek Harness (ACP) with a real-time Prompt Cache console.",
   "type": "module",
   "license": "Apache-2.0",
@@ -44,7 +44,14 @@
     "zod": "^3.24.0"
   },
   "devDependencies": {
-    "esbuild": "^0.25.0"
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "^0.25.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
   },
   "optionalDependencies": {
     "@lydell/node-pty": "1.2.0-beta.14"

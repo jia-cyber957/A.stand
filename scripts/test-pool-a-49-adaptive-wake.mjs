@@ -18,6 +18,7 @@ import {
   WAKE_MODE_TERMINAL_DOORBELL,
   effectiveAskWaitSec,
   normalizeWakeMode,
+  resolveBlockingWaitBudget,
   resolveWakeMode,
 } from "../src/core/orchestrator/wake-mode.mjs";
 import { RelayStore } from "../src/core/store.mjs";
@@ -66,8 +67,10 @@ test("#49 pure wake-mode judgement: capable hosts, standard hosts, async-off, ex
     assert.match(wake.guidance, /agent_relay_poll/);
     assert.match(wake.guidance, /不会承诺|no automatic background wakeup/);
   }
-  // Codex gets the explicit "say 继续 later" contract.
-  assert.match(resolveWakeMode({ clientInfo: { name: "codex" }, asyncBackgroundMode: true }).guidance, /继续/);
+  // Codex Mode B stays in agent_relay_poll long-poll — never tells the user to send "继续".
+  const codexGuidance = resolveWakeMode({ clientInfo: { name: "codex" }, asyncBackgroundMode: true }).guidance;
+  assert.doesNotMatch(codexGuidance, /发一句|「继续」|『继续』|门铃/);
+  assert.match(codexGuidance, /agent_relay_poll/);
   // asyncBackgroundMode OFF forces Mode B even for Antigravity.
   assert.equal(
     resolveWakeMode({ clientInfo: { name: "Antigravity" }, asyncBackgroundMode: false }).wakeMode,
@@ -102,6 +105,15 @@ test("#49 effectiveAskWaitSec: explicit always wins, omitted splits A/B, waitSec
     assert.equal(effectiveAskWaitSec(30, wake), 30, "explicit waitSec>0 keeps its semantics");
     assert.equal(effectiveAskWaitSec(120, wake), 120);
   }
+  // Dynamic Mode B budget from host tool timeout + (wakeInfo, waitSec) signature.
+  const relaxed = { ...b, ...resolveBlockingWaitBudget({ wakeMode: b.wakeMode, toolTimeoutSec: 900 }) };
+  assert.equal(relaxed.maxWaitSec, 800);
+  assert.equal(relaxed.defaultWaitSec, 600);
+  assert.equal(effectiveAskWaitSec(relaxed, undefined), 600);
+  assert.equal(effectiveAskWaitSec(relaxed, 500), 500);
+  assert.equal(effectiveAskWaitSec(relaxed, 900), 800, "explicit waitSec clamps to maxWaitSec");
+  assert.equal(effectiveAskWaitSec(relaxed, 0), 0);
+  assert.equal(effectiveAskWaitSec({ ...a, ...resolveBlockingWaitBudget({ wakeMode: a.wakeMode, toolTimeoutSec: 900 }) }, undefined), 0, "Mode A omitted stays async");
 });
 
 test("#49 bundled wake table follows the effective wait for both hosts with async on", { timeout: 8000 }, () => {
@@ -205,13 +217,12 @@ test("#49 MCP ask/status expose wakeMode; doorbell only for Mode A; poll batch v
     assert.doesNotMatch(codexAsk.content[0].text, /请用 agent_relay_poll/, "completed blocking turn must not ask caller to poll again");
 
     // waitSec=0 is immediate async on BOTH modes (true parallel launches never block);
-    // Mode B strips the doorbell promise and emits honest long-poll + Codex 继续 guidance.
+    // Mode B strips doorbell strings and emits honest long-poll guidance with zero "继续" prompts.
     const bZero = await call(codexClient, "agent_relay_ask", { role: "oracle", slot: "a49-b0", cwd: dir, prompt: "fast B0", waitSec: 0 });
     assert.match(bZero.content[0].text, /^\[Started · async\]/, bZero.content[0].text);
     assert.match(bZero.content[0].text, /mcp_long_poll/, bZero.content[0].text);
     assert.match(bZero.content[0].text, /agent_relay_poll\(jobIds=\["job_/);
-    assert.doesNotMatch(bZero.content[0].text, /Doorbell \(zero-token background wakeup\)/, bZero.content[0].text);
-    assert.match(bZero.content[0].text, /继续/, "Codex keeps the say-继续-later contract");
+    assert.doesNotMatch(bZero.content[0].text, /Doorbell \(|wait-job\.mjs|\brearm\b|--rearm|发一句|继续/i, bZero.content[0].text);
     const aZero = await call(agyClient, "agent_relay_ask", { role: "oracle", slot: "a49-a0", cwd: dir, prompt: "fast A0", waitSec: 0 });
     assert.match(aZero.content[0].text, /^\[Started · async\]/);
     assert.match(aZero.content[0].text, /Doorbell \(zero-token background wakeup\)/);
@@ -255,12 +266,27 @@ test("#49 MCP ask/status expose wakeMode; doorbell only for Mode A; poll batch v
     assert.match(batch.content[0].text, /wakeupMode: batch/);
     assert.match(batch.content[0].text, new RegExp(`=== Job ${slowId} \\([^)]*running\\) ===`));
 
-    // Explicit per-call override: individual wins even under a batch strategy (slow still gated,
-    // fastId already terminal -> returns immediately rather than waiting).
+    // Batch lock: under a `batch` strategy the server locks batch mode and ignores per-call
+    // `wakeupMode: "individual"` overrides instead of short-circuiting or throwing.
     const t2 = Date.now();
-    const override = await call(codexClient, "agent_relay_poll", { jobIds: [fastId, slowId], waitSec: 20, wakeupMode: "individual" });
-    assert.ok(Date.now() - t2 < 5_000, "explicit wakeupMode=individual override must short-circuit the batch wait");
-    assert.match(override.content[0].text, /wakeupMode: individual/);
+    const override = await call(codexClient, "agent_relay_poll", { jobIds: [fastId, slowId], waitSec: 2, wakeupMode: "individual" });
+    const overrideElapsed = Date.now() - t2;
+    assert.ok(overrideElapsed >= 1_500, `locked batch must ignore individual override and wait out budget, took ${overrideElapsed}ms`);
+    assert.match(override.content[0].text, /wakeupMode: batch/);
+    assert.match(override.content[0].text, /\[WAKEUP_MODE_LOCKED\]/);
+    assert.match(override.content[0].text, /（已由用户策略锁定，不可覆盖）/);
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(override._meta).filter(([k]) => ["wakeupMode", "strategyWakeupMode", "wakeupModeLocked", "requestedWakeupMode", "wakeupModeOverrideIgnored"].includes(k))),
+      { wakeupMode: "batch", strategyWakeupMode: "batch", wakeupModeLocked: true, requestedWakeupMode: "individual", wakeupModeOverrideIgnored: true }
+    );
+
+    // Non-locked `individual` strategy: per-call overrides (including back to batch) are honored.
+    setWakeupMode("individual");
+    const indOverride = await call(codexClient, "agent_relay_poll", { jobIds: [fastId, slowId], waitSec: 2, wakeupMode: "batch" });
+    assert.equal(indOverride._meta.wakeupMode, "batch");
+    assert.equal(indOverride._meta.wakeupModeLocked, false);
+    assert.equal(indOverride._meta.wakeupModeOverrideIgnored, false);
+    setWakeupMode("batch");
 
     // Release the slow job; batch poll now collects both completions.
     releaseSlow();

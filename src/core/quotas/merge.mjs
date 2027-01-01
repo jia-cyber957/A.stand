@@ -37,19 +37,31 @@ function hashList(value) {
  * Resolve the single official account a plugin reading can be fused with.
  *
  * Proof requires all of:
- *   1. a host-reviewed manifest binding (`engineId` + `region` + optional `channelId`);
- *   2. the HOST-observed credential digest (from host injection, never worker output) matching
- *      the official target's host-observed credential digest;
+ *   1. a host-approved engine/region binding (manifest or host-registered multi-account bridge);
+ *   2. HOST-observed credential or account-anchor digests (from host injection, never worker
+ *      output) intersecting the official target's host-observed `bindingIdentities`;
  *   3. an exact, unique match. Zero or several candidates stay unbound instead of guessing.
  */
 export function resolvePluginBinding(evidence, targets) {
   if (!evidence || typeof evidence !== "object" || !evidence.engineId || !evidence.region) return null;
-  const hashes = new Set(hashList(evidence.credentialHashes));
+  const hashes = new Set([
+    ...hashList(evidence.credentialHashes),
+    ...hashList(evidence.anchorHashes),
+    ...hashList(evidence.credentialAnchorHashes),
+  ]);
   if (!hashes.size || !Array.isArray(targets)) return null;
+  const targetRegion = (row) => row.region || "default";
+  const evidenceRegion = evidence.region || "default";
   const candidates = targets.filter((target) => {
     if (!target || target.accountVerified === false) return false;
     if (officialQuotaEngine(target) !== evidence.engineId) return false;
-    if (target.region !== evidence.region) return false;
+    // Official codebuddy / qoder targets carry region "default" plus an optional host-verified
+    // accountRegion; WorkBuddy/Qoder plugin readings carry cn / global. Allow that pairing only
+    // when regions are compatible — exact uid/account anchor hashes still have to intersect.
+    if (targetRegion(target) !== evidenceRegion) {
+      if (targetRegion(target) !== "default") return false;
+      if (target.accountRegion && evidenceRegion !== "default" && target.accountRegion !== evidenceRegion) return false;
+    }
     if ((target.channelId || null) !== (evidence.channelId || null)) return false;
     return hashList(target.bindingIdentities).some((hash) => hashes.has(hash));
   });

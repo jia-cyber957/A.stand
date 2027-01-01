@@ -1,6 +1,6 @@
-# A.stand v2
+# A.stand
 
-> A.stand v2 is a resident local broker that turns official AI coding CLIs installed on the user's machine into persistent, isolated subagents for any MCP host. It runs one desktop console (Tauri 2 Windows tray + WebView2) and one loopback HTTP daemon at http://127.0.0.1:3426, exposing 7 MCP tools (3 core + 4 controlled management). Subagent context (often 200K+ tokens) stays isolated; the Lead Agent receives a concise 1–3K summary. Prompt Cache hit rates of 95%–99.8% are read from real upstream billing counters, never estimated. Quotas from free, bundled, subscription, and OpenAI-compatible API channels share priority queues with explicit failover boundaries. A.stand never edits downstream external CLI runtime configuration files during job execution.
+> A.stand is a resident local broker that turns official AI coding CLIs installed on the user's machine into persistent, isolated subagents for any MCP host. It runs one desktop console (Tauri 2 Windows tray + WebView2) and one loopback HTTP daemon at http://127.0.0.1:3426, exposing 7 MCP tools (3 core + 4 controlled management). Subagent context (often 200K+ tokens) stays isolated; the Lead Agent receives a concise 1–3K summary. Prompt Cache hit rates of 95%–99.8% are read from real upstream billing counters, never estimated. Quotas from free, bundled, subscription, and OpenAI-compatible API channels share priority queues with explicit failover boundaries. A.stand never edits downstream external CLI runtime configuration files during job execution.
 
 - License: Apache License 2.0
 - Runtime: Node.js >= 20 (Node.js >= 24.9.0 for DeepSeek Harness `dsh` API-key/proxy models)
@@ -51,7 +51,7 @@ Controlled management tools (human control > AI):
   - Headless (2 presets): Huawei Cloud CodeArts (`codearts run --format default {prompt}`), Amp CLI (`amp -x {prompt}`).
 - Protocol totals across all 21 presets: 1 `app-server`, 1 `stream-json`, 17 ACP, 2 `headless`.
 - Extensible beyond presets: custom ACP / headless CLI descriptors (`customCliEngines`, validated) plus OpenAI-compatible API channels (Base URL + key, `Fetch Models` via `GET /models`), carried by `dsh` or process-scoped loopback gateway mounts.
-- Antigravity CLI runs via universal ACP (`agy acp`); retired legacy Antigravity plugin scripts and standalone driver are not used in v2.
+- Antigravity CLI runs via universal ACP (`agy acp`); retired legacy Antigravity plugin scripts and standalone driver are not used.
 
 ## Model Providers layout and shared quota widget
 
@@ -88,7 +88,7 @@ Controlled management tools (human control > AI):
 
 - `node scripts/check-adapters.mjs` — read-only upstream/downstream audit.
 - `node --test scripts/test-mcp-7-tools.mjs` — 7-tool MCP surface, review fold-in, whitelist and redaction test (port 0, temp data dir, 30s watchdog).
-- `npm run test:v2` — v2 daemon E2E.
+- `npm run test:v2` — daemon E2E.
 - `npm run check:contracts` — protocol contract check.
 
 ## Host integration layers

@@ -53,6 +53,11 @@ export async function handleSettingsAndChannels(ctx, req, res, url, segments) {
     // Raising/lowering maxConcurrency or toggling memory protection takes effect on the live pool now.
     orchestrator.syncProcessBudget?.();
     orchestrator.syncMemoryProtection?.();
+    const patch = body.value || {};
+    if (patch.maxConcurrency !== undefined || patch.defaultEntryConcurrency !== undefined ||
+        patch.cliConcurrencyLimits !== undefined || patch.redetectConcurrency === true) {
+      void orchestrator.drainQueuedJobs?.();
+    }
     broadcast("settings_changed");
     sendJson(res, 200, {
       ok: true,

@@ -32,8 +32,9 @@ export function normalizeLeadTier(value) {
 /** Full active strategy for every changed/blocked sync: id, labels, prompt and version. */
 export function projectActiveStrategy(strategy, revision) {
   if (!strategy) return undefined;
+  const { maxConcurrencyPerCli, maxConcurrencyPerCliEnabled, ...rest } = strategy;
   return {
-    ...strategy,
+    ...rest,
     prompt: strategyPromptForSync(strategy.prompt),
     version: revision ?? 0,
     revision: revision ?? 0,

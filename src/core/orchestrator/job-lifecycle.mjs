@@ -47,6 +47,8 @@ export function createJobLifecycleMethods(ops) {
             this.telemetry.recordJobPerf(summarizeJobPerf(job));
           } catch {}
         }
+        this.queuedRunners?.delete(job.jobId);
+        if (!this.shuttingDown) ops(this).scheduleQueueDrain?.();
       },
 
       finishSuspendedJob(job, status, error) {
@@ -55,6 +57,7 @@ export function createJobLifecycleMethods(ops) {
         ops(this).markJobTerminal(job, manual ? "interrupted" : status, manual ? MANUAL_STOP_ERROR : error);
         for (const wake of job.waiters) wake();
         job.waiters = [];
+        if (!this.shuttingDown) ops(this).scheduleQueueDrain?.();
       },
 
       receiveAcpOutput(job, event) {
@@ -111,11 +114,22 @@ export function createJobLifecycleMethods(ops) {
         return Array.from(this.jobs.values()).filter((j) => j.status === "running");
       },
 
+      queuedJobs() {
+        return Array.from(this.jobs.values())
+          .filter((j) => j.status === "queued")
+          .sort((a, b) => ((a.queueSeq || 0) - (b.queueSeq || 0)) || ((a.queuedAt || 0) - (b.queuedAt || 0)))
+          .map((j, index) => { j.queuePosition = index + 1; return j; });
+      },
+
+      freeSlots() {
+        return Math.max(0, (this.store.settings.maxConcurrency || 1) - ops(this).runningJobs().length - (this.pendingAdmissions?.size || 0));
+      },
+
       pruneFinishedJobs() {
         if (this.jobs.size <= 50) return;
         const cutoff = Date.now() - 60 * 60 * 1000;
         for (const [id, j] of this.jobs.entries()) {
-          if (j.status !== "running" && (j.finishedAt || j.startedAt) < cutoff) {
+          if (j.status !== "running" && j.status !== "queued" && (j.finishedAt || j.startedAt) < cutoff) {
             this.jobs.delete(id);
           }
         }
@@ -132,6 +146,17 @@ export function createJobLifecycleMethods(ops) {
     public: {
       async stopJob(jobId) {
         const job = this.jobs.get(jobId);
+        if (job?.status === "queued") {
+          this.queuedRunners?.delete(jobId);
+          job.interruptRequested = true;
+          job.stopReason = "manual_stop";
+          ops(this).markJobTerminal(job, "interrupted", MANUAL_STOP_ERROR);
+          for (const wake of job.waiters || []) { try { wake(); } catch {} }
+          job.waiters = [];
+          ops(this).emitStateChange("job_status", { jobId });
+          if (!this.shuttingDown) ops(this).scheduleQueueDrain?.();
+          return { ok: true, status: "interrupted", text: `Cancelled queued job ${jobId} (${MANUAL_STOP_ERROR}).` };
+        }
         if (!job || job.status !== "running") {
           return { ok: false, text: `Job ${jobId} is not running.` };
         }
@@ -158,6 +183,7 @@ export function createJobLifecycleMethods(ops) {
           await teardownCheck;
           if (job.teardownCheck === teardownCheck) delete job.teardownCheck;
         }
+        if (!this.shuttingDown) ops(this).scheduleQueueDrain?.();
         return { ok: true, text: `Interrupt sent to job ${jobId}.` };
       },
 
@@ -176,6 +202,15 @@ export function createJobLifecycleMethods(ops) {
         const settledStops = Promise.allSettled(stops);
         const engineStops = new Map(targets.map(([id], index) => [id, stops[index]]));
         for (const job of this.jobs.values()) {
+          if (job.status === "queued") {
+            this.queuedRunners?.delete(job.jobId);
+            job.interruptRequested = true;
+            job.stopReason = "manual_stop";
+            ops(this).markJobTerminal(job, "interrupted", MANUAL_STOP_ERROR);
+            for (const wake of job.waiters || []) { try { wake(); } catch {} }
+            job.waiters = [];
+            continue;
+          }
           if (job.status !== "running") continue;
           const stop = engineStops.get(job.engine);
           if (job.worktree && stop) {

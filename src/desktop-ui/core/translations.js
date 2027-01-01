@@ -2,7 +2,6 @@ import { state } from "./ui-state.js";
 
 const STRINGS = {
   brand: ["A.stand", "A.stand"],
-  versionPill: ["v2", "v2"],
 
   groupConnect: ["接入", "CONNECT"],
   groupDispatch: ["调度", "DISPATCH"],
@@ -175,6 +174,18 @@ const STRINGS = {
   jobLoading: ["正在加载任务…", "Loading job…"],
   jobLoadFailed: ["任务日志加载失败", "Failed to load the job log"],
   jobStatusRunning: ["运行中", "Running"],
+  queued: ["排队中", "Queued"],
+  jobStatusQueued: ["排队中", "Queued"],
+  defaultEntryConcurrency: ["默认入队并发", "Default entry concurrency"],
+  entryConcurrencyTip: [
+    "新模型入队时的默认并发数（1–16）；入队后可点击行内数字单独调整。",
+    "Default concurrency for new queue entries (1–16). Click a row's number after adding to override it.",
+  ],
+  resetDefault: ["恢复默认", "Reset to default"],
+  wakeBatchLockedHint: [
+    "选中「成批统一」时服务端锁定，等并行子任务全部完工再统一唤醒主脑，上游轮询不可覆盖。",
+    "With Batch selected, the server locks wake-up: the lead wakes once all parallel subtasks finish, and upstream polls cannot override it.",
+  ],
   jobStatusCompleted: ["已完成", "Completed"],
   jobStatusFailed: ["失败", "Failed"],
   jobStatusInterrupted: ["已中断", "Interrupted"],

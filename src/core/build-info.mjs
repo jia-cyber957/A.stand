@@ -14,7 +14,7 @@ import { PLUGIN_VERSION } from "./constants.mjs";
 
 const GIT_TIMEOUT_MS = 3000;
 
-/** `2.0.0 (3910ef7 · 2026-12-19)` — every missing part is dropped, never rendered as empty. */
+/** `2.1.0 (3910ef7 · 2026-12-19)` — every missing part is dropped, never rendered as empty. */
 export function formatBuildDisplay({ version = "", gitHash = "", buildDate = "" } = {}) {
   const base = String(version || "").trim();
   const parts = [String(gitHash || "").trim(), String(buildDate || "").trim()].filter(Boolean);

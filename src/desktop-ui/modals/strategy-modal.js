@@ -8,61 +8,28 @@ export function strategyName(strategy) {
   return bilingual(strategy.name, strategy.nameEn || strategy.name);
 }
 
-function validLimit(value) {
-  return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
-}
-
-function limitHint(value) {
-  if (!validLimit(value)) return bilingual("请输入正整数。", "Enter a positive integer.");
-  return bilingual(`每个队列模型条目最多同时跑 ${value} 路。`, `Each queue entry runs at most ${value} jobs at once.`);
-}
-
 function fields(strategy) {
-  const concurrency = Number(strategy?.maxConcurrencyPerCli);
   return {
     name: strategy?.name ?? "",
     description: strategy?.description ?? "",
     prompt: strategy?.prompt ?? "",
     wakeupMode: strategy?.wakeupMode === "individual" ? "individual" : "batch",
-    maxConcurrencyPerCliEnabled: strategy?.maxConcurrencyPerCliEnabled === true,
-    maxConcurrencyPerCli: validLimit(concurrency) ? concurrency : 1,
   };
 }
 
 function renderDispatchControls(draft, disabled) {
   const wakeup = draft.wakeupMode === "individual" ? "individual" : "batch";
-  const enabled = draft.maxConcurrencyPerCliEnabled === true;
-  const concurrency = draft.maxConcurrencyPerCli;
-  const custom = typeof concurrency === "string" || concurrency > 3;
-  const customLabel = bilingual("自定义", "Custom");
   const wakeupHint = wakeup === "individual"
-    ? bilingual("每完一路立即唤醒主脑，追求最快反馈。", "Wake the lead as soon as each subtask finishes, for the fastest feedback.")
-    : bilingual("等并行子任务全部完工再统一唤醒主脑，省主脑 Token。", "Wait for all parallel subtasks, then wake the lead once — saves lead tokens.");
-  const concurrencyHint = enabled
-    ? limitHint(concurrency)
-    : bilingual("已关闭，按下方提示词自由控制。", "Off — concurrency is governed by the prompt below.");
+    ? bilingual("任意子任务完工即刻唤醒主脑，适合单路探索或低并发场景。", "Wake the lead as soon as each subtask finishes — best for exploration or light parallelism.")
+    : t("wakeBatchLockedHint");
   return `<div class="strategy-controls" aria-label="${esc(bilingual("调度控制", "Dispatch controls"))}">
-    <div class="strategy-controls-title">${esc(bilingual("调度控制", "Dispatch controls"))}</div>
-    <div class="strategy-controls-grid">
-      <div class="strategy-control-card">
-        <div class="strategy-control-head"><span>${esc(bilingual("多路唤醒方式", "Wake-up mode"))}</span></div>
-        <div class="seg block strategy-control-seg">
-          <button type="button" class="seg-btn ${wakeup === "batch" ? "active" : ""}" data-action="strategy-wakeup" data-value="batch" aria-pressed="${wakeup === "batch"}" ${disabled}>${esc(bilingual("成批统一", "Batch"))}</button>
-          <button type="button" class="seg-btn ${wakeup === "individual" ? "active" : ""}" data-action="strategy-wakeup" data-value="individual" aria-pressed="${wakeup === "individual"}" ${disabled}>${esc(bilingual("逐个即时", "One by one"))}</button>
-        </div>
-        <p class="field-hint">${esc(wakeupHint)}</p>
+    <div class="strategy-control-card strategy-wake-box">
+      <div class="strategy-control-head"><span>${esc(bilingual("多路唤醒方式", "Wake-up mode"))}</span></div>
+      <div class="seg block strategy-control-seg">
+        <button type="button" class="seg-btn ${wakeup === "batch" ? "active" : ""}" data-action="strategy-wakeup" data-value="batch" aria-pressed="${wakeup === "batch"}" ${disabled}>${esc(bilingual("成批统一", "Batch"))}</button>
+        <button type="button" class="seg-btn ${wakeup === "individual" ? "active" : ""}" data-action="strategy-wakeup" data-value="individual" aria-pressed="${wakeup === "individual"}" ${disabled}>${esc(bilingual("逐个即时", "One by one"))}</button>
       </div>
-      <div class="strategy-control-card">
-        <div class="strategy-control-head">
-          <span>${esc(bilingual("单队列条目最大并发", "Max concurrency per queue entry"))}</span>
-          <button type="button" class="switch ${enabled ? "on" : ""}" data-action="strategy-concurrency-toggle" role="switch" aria-checked="${enabled}" aria-label="${esc(bilingual("单队列条目最大并发开关", "Max concurrency per queue entry switch"))}" ${disabled}></button>
-        </div>
-        <div class="strategy-concurrency-row">
-          ${[1, 2, 3].map((n) => `<button type="button" class="btn xs strategy-concurrency-btn ${enabled && concurrency === n ? "primary" : ""}" data-action="strategy-concurrency" data-value="${n}" aria-pressed="${enabled && concurrency === n}" ${enabled && !disabled ? "" : "disabled"}>${n}</button>`).join("")}
-          <input id="strategy-custom-limit" class="input strategy-custom-limit" type="text" inputmode="numeric" pattern="[1-9][0-9]*" data-strategy-field="maxConcurrencyPerCli" data-focus-key="strategy-custom-limit" autocomplete="off" placeholder="${esc(customLabel)}" aria-label="${esc(customLabel)}" value="${custom ? esc(String(concurrency)) : ""}" ${enabled && !disabled ? "" : "disabled"}>
-        </div>
-        <p class="field-hint" data-limit-hint>${esc(concurrencyHint)}</p>
-      </div>
+      <p class="field-hint">${esc(wakeupHint)}</p>
     </div>
   </div>`;
 }
@@ -136,7 +103,7 @@ export function renderStrategyModal(modal) {
     <div class="modal-foot">
       ${strategy ? `<button class="btn ${strategy.builtin === true ? "" : "danger"}" data-action="${strategy.builtin === true ? "strategy-restore" : "strategy-delete"}" ${disabled}>
         ${iconSvg(strategy.builtin === true ? "refresh" : "trash", 14)}
-        ${esc(strategy.builtin === true ? bilingual("恢复默认", "Restore defaults") : bilingual("删除策略", "Delete strategy"))}
+        ${esc(strategy.builtin === true ? t("resetDefault") : bilingual("删除策略", "Delete strategy"))}
       </button>` : ""}
       <div class="spacer"></div>
       <button class="btn" data-action="close-modal">${esc(t("cancel"))}</button>
@@ -158,16 +125,6 @@ function renderField(key, label, value, limit, disabled) {
 export function handleStrategyInput(el) {
   const key = el.dataset.strategyField;
   if (!key || ui.modal?.type !== "strategy") return false;
-  if (key === "maxConcurrencyPerCli") {
-    if (!ui.modal.draft.maxConcurrencyPerCliEnabled || ui.modal.saving) return true;
-    const card = el.closest(".strategy-control-card");
-    for (const btn of card.querySelectorAll(".strategy-concurrency-btn")) {
-      btn.classList.remove("primary");
-      btn.setAttribute("aria-pressed", "false");
-    }
-    el.setAttribute("aria-invalid", String(!validLimit(el.value)));
-    card.querySelector("[data-limit-hint]").textContent = limitHint(el.value);
-  }
   ui.modal.draft[key] = el.value;
   if (ui.modal.error) {
     ui.modal.error = "";
@@ -189,7 +146,8 @@ async function submitStrategy(modal, op) {
   try {
     const strategy = { op, id: modal.id };
     if (op === "edit" || op === "create") {
-      Object.assign(strategy, modal.draft, { maxConcurrencyPerCli: Number(modal.draft.maxConcurrencyPerCli) });
+      const { name, description, prompt, wakeupMode } = modal.draft;
+      Object.assign(strategy, { name, description, prompt, wakeupMode });
     }
     const result = await api("/api/settings", { method: "POST", body: { strategy } });
     applyPayload(result);
@@ -220,9 +178,6 @@ export async function handleStrategyAction(action, target) {
       modal.confirmDelete = false;
       modal.error = "";
       scheduleRender();
-      requestAnimationFrame(() => {
-        if (ui.modal === modal) document.querySelector('[data-action="strategy-delete"]')?.focus();
-      });
       return true;
     }
     if (action !== "strategy-delete-confirm") return false;
@@ -233,39 +188,19 @@ export async function handleStrategyAction(action, target) {
   if (action === "strategy-wakeup") {
     modal.draft.wakeupMode = target.dataset.value === "individual" ? "individual" : "batch";
     scheduleRender();
-  } else if (action === "strategy-concurrency-toggle") {
-    if (!validLimit(modal.draft.maxConcurrencyPerCli)) {
-      modal.draft.maxConcurrencyPerCli = state.settings.smartStrategies.find(s => s.id === modal.id)?.maxConcurrencyPerCli ?? 1;
-    }
-    modal.draft.maxConcurrencyPerCliEnabled = !(modal.draft.maxConcurrencyPerCliEnabled === true);
-    modal.error = "";
-    scheduleRender();
-  } else if (action === "strategy-concurrency") {
-    const n = Number(target.dataset.value);
-    if ([1, 2, 3].includes(n) && modal.draft.maxConcurrencyPerCliEnabled === true) {
-      modal.draft.maxConcurrencyPerCli = n;
-      modal.error = "";
-      scheduleRender();
-    }
   } else if (action === "strategy-delete") {
     const selected = state.settings.smartStrategies.find((item) => item.id === modal.id);
     if (!selected || selected.builtin === true) return true;
     modal.confirmDelete = true;
     modal.error = "";
     scheduleRender();
-    requestAnimationFrame(() => {
-      if (ui.modal === modal) document.querySelector("[data-delete-cancel]")?.focus();
-    });
   } else if (action === "strategy-restore") {
     await submitStrategy(modal, "restore");
   } else if (action === "strategy-save") {
     const key = modal.draft.name.trim().toLowerCase();
     const duplicate = state.settings.smartStrategies.some((item) => item.id !== modal.id &&
       [item.name, item.nameEn].some((name) => name?.toLowerCase() === key));
-    if (!validLimit(modal.draft.maxConcurrencyPerCli)) {
-      modal.error = limitHint(modal.draft.maxConcurrencyPerCli);
-      scheduleRender();
-    } else if (!key || duplicate) {
+    if (!key || duplicate) {
       modal.error = duplicate
         ? bilingual("已有同名策略。", "A strategy with this name already exists.")
         : bilingual("请输入策略名称。", "Enter a strategy name.");

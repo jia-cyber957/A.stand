@@ -1,6 +1,6 @@
 import { getCliUiMetadata, listBuiltinCliManifests } from "./cli-catalog/manifest.mjs";
 
-export const PLUGIN_VERSION = "2.0.0";
+export const PLUGIN_VERSION = "2.1.0";
 
 // Single source of truth for the local gateway endpoint. The daemon must only ever bind the
 // loopback interface, so no module may re-type `127.0.0.1:3426` on its own.

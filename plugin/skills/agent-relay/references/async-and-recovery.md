@@ -11,9 +11,9 @@ Read `wakeMode` and `wakeGuidance` from `agent_relay_session(action="status")`. 
 | `wakeMode` | Effective seconds if `waitSec` is omitted | What to do |
 | --- | ---: | --- |
 | `terminal_doorbell` | 0 | Launch asynchronously. Use the returned doorbell only on a host that can wake the chat. |
-| `mcp_long_poll` | 120 | Wait for a result or check-in. If unfinished, call `agent_relay_poll(jobIds=[...])`. No doorbell is promised. |
+| `mcp_long_poll` | 120 | Wait for a result or check-in. If unfinished, stay in the current turn and keep polling via `agent_relay_poll(jobIds=[...])` until completion. Never use a doorbell or `wait-job.mjs`. |
 
-Explicit `waitSec: 0` launches asynchronously in either mode. A positive value requests a wait. Do not poll a completed job again. A terminal doorbell, when supplied, looks like this:
+The `120` above is the default Mode B budget when the host tool timeout is short or unknown. Read the session's live budget from `limits.defaultBlockingWaitSec` (up to `600` when the host MCP tool timeout is configured to `900`s) and `limits.maxBlockingWaitSec` (`120`–`800`, i.e. `600–800`s long-polls on 900s-configured hosts). Explicit `waitSec: 0` launches asynchronously in either mode. A positive value requests a wait clamped to `limits.maxBlockingWaitSec`. Do not poll a completed job again, and never re-dispatch a duplicate task while an original cell/tool handle is still running — wait on the original handle. A terminal doorbell, supplied **only in Mode A (`terminal_doorbell`)**, looks like this:
 
 ```
 Doorbell (zero-token background wakeup): node "<distDir>/wait-job.mjs" --data-dir "<dataDir>" <jobId>
@@ -29,7 +29,7 @@ Doorbell (zero-token background wakeup): node "<distDir>/wait-job.mjs" --data-di
    - **Check-in** → review the elapsed time, time since real activity, and latest useful step. Decide whether to wait, inspect further, steer where supported, or stop. When continuing to wait, run the returned rearm command to start the next interval. You may handle a routine check-in without sending the user a progress message.
 5. Use `agent_relay_poll(jobId=...)` as the manual fallback.
 
-**Codex upstream: no background auto-wake.** The doorbell works as a zero-token local waiter, but on a Codex host its exit never starts a new chat turn: app-server results, MCP notifications, resources/sampling and Hook completions all stay inside the finished turn. Do not tell the user "it will come back automatically". Use `agent_relay_poll` for running jobs and `agent_relay_session(action="recover")` / `action="ack"` for persisted results. Whenever you dispatch a long background sub-agent task from Codex, proactively say in that same reply: "后台子任务正在运行，稍后请发一句『继续』以拉取结果" ("a background sub-task is running; send one short 'continue' message later to pull the result"). The user's later "continue" is the trigger: run one scoped `recover`, read the result, then `ack`. Other wake-capable upstreams and the Turn-1 role prefix are unaffected.
+**Mode B `mcp_long_poll` (including Codex): stay in long-poll, no doorbell.** Codex and other Mode B hosts never start a new chat turn from background events. Do **not** end your turn and proactively ask the user to send a follow-up message to fetch a running job's result. Instead stay in the current turn and loop `agent_relay_poll(jobIds=[...])` long-poll until completion — single waits can run `600–800`s on 900s-configured hosts (`limits.maxBlockingWaitSec`), and a check-in simply means review progress and keep polling. Wait on the original cell/tool handles rather than re-dispatching duplicate jobs, and never invoke `wait-job.mjs` or a doorbell in Mode B. Scoped `agent_relay_session(action="recover")` / `action="ack"` is for **user-initiated recovery** (for example after a restart, a new chat, or when the user themselves asks to continue/check background work): run one scoped `recover`, read the result, then `ack`. Mode A (`terminal_doorbell`) doorbells and the Turn-1 role prefix are unaffected.
 
 **Doorbell exit codes** (a brief receipt includes a log locator for deeper inspection):
 

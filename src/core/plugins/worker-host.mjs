@@ -26,6 +26,7 @@ const bootstrap = `
       credentials: Object.freeze({
         get: (slot) => rpc("credentials.get", slot),
         has: (slot) => rpc("credentials.has", slot),
+        list: (prefix) => rpc("credentials.list", prefix || ""),
         set: (slot, value) => rpc("credentials.set", slot, value),
         delete: (slot) => rpc("credentials.delete", slot),
       }),
@@ -33,7 +34,7 @@ const bootstrap = `
         async fetch(url, options) {
           const response = await rpc("http.fetch", url, options);
           return Object.freeze({
-            status: response.status, ok: response.ok,
+            status: response.status, ok: response.ok, slot: response.slot || null,
             text: async () => response.body,
             async json() {
               try { return parse(response.body); } catch {

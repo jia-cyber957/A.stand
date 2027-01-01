@@ -277,7 +277,7 @@ export function createCliEnginesMethods(ops) {
           const configured = ops(this).readCodexConfiguredModel();
           if (configured) return `${configured} (Codex CLI)`;
         }
-        return model.name || model.modelName || model.engine || "";
+        return model.displayName || model.name || model.modelName || model.engine || "";
       },
     },
     public: {

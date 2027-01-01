@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { pluginError, pluginHttpError, safePluginError } from "./codes.mjs";
 import { safeKill } from "../../engines/base.mjs";
 import { createPluginHttp, credentialIsDomainScoped, pluginHttpsUrl } from "./http-toolbox.mjs";
+import { credentialIdentityHashes, parseAnchoredSlot } from "./account-anchors.mjs";
 
 const MAX_WIRE = 1024 * 1024;
 // In source and in the daemon bundle, the isolated entry point is a sibling file.
@@ -34,58 +35,95 @@ export function createPluginOperations({ manifest, credentials, action, signal, 
     return value;
   } }, httpOptions);
   const id = manifest.id;
+  // Anchored slots inherit every security property of their declared <baseSlot> and only read
+  // or write the exact anchored vault entry; malformed or undeclared slots fail closed.
   const declared = (value) => {
-    const slot = manifest.credentials.find((candidate) => candidate.id === value);
+    if (typeof value !== "string" || (value.startsWith("acct:") && !parseAnchoredSlot(value))) {
+      throw new Error("Undeclared plugin credential slot");
+    }
+    const anchored = parseAnchoredSlot(value);
+    const baseId = anchored ? anchored.baseSlot : value;
+    const slot = manifest.credentials.find((candidate) => candidate.id === baseId);
     if (!slot) throw new Error("Undeclared plugin credential slot");
-    return slot;
+    return { slot, slotName: anchored ? value : slot.id };
   };
   let browserUsed = false;
   return {
     async "credentials.get"(name) {
-      const slot = declared(name);
+      const { slot, slotName } = declared(name);
       // Local signing is a separately reviewed capability: a slot may only be read by the
       // worker after the user's second confirmation approved this exact manifest.
       if (slot.localSign === true && approvedSpecial !== true) {
         throw pluginError("special_permission_required",
-          "Local-signing credentials require the special confirmation first", { slot: slot.id });
+          "Local-signing credentials require the special confirmation first", { slot: slotName });
       }
       // A domain-scoped secret may only be injected by the host: reading it here would let a
       // worker send another domain's token to a domain it was never scoped for.
       if (credentialIsDomainScoped(manifest, slot)) {
         throw pluginError("domain_not_allowed",
-          "Domain-scoped credentials cannot be read directly; use host.http.fetch({ credentialSlot })", { slot: slot.id });
+          "Domain-scoped credentials cannot be read directly; use host.http.fetch({ credentialSlot })", { slot: slotName });
       }
-      const value = await credentials.get(id, slot.id);
-      remember(value, slot.id);
+      const value = await credentials.get(id, slotName);
+      remember(value, slotName);
       return value;
     },
     async "credentials.has"(name) {
-      const slot = declared(name);
-      // Presence checks are a hint, not a gate: a domain-scoped slot stays unreadable here and
-      // the worker must still rely on host.http.fetch({ credentialSlot }) for the actual call.
+      const { slotName } = declared(name);
       try {
         if (typeof credentials.configured === "function") {
           const configured = await credentials.configured();
-          return configured.has(`${id}/${slot.id}`);
+          return configured.has(`${id}/${slotName}`);
         }
-        const value = await credentials.get(id, slot.id);
+        if (typeof credentials.has === "function") return Boolean(await credentials.has(id, slotName));
+        const value = await credentials.get(id, slotName);
         return typeof value === "string" && value.length > 0;
       } catch {
         return false;
       }
     },
     async "credentials.set"(name, value) {
-      const slot = declared(name);
+      const { slot, slotName } = declared(name);
       await onCredentialChange?.();
-      await credentials.set(id, slot.id, value);
-      remember(value, slot.id);
+      let storedSlot = slotName;
+      if (!parseAnchoredSlot(slotName) && typeof credentials.setAnchored === "function") {
+        storedSlot = (await credentials.setAnchored(id, slot.id, value)) || slotName;
+      } else {
+        await credentials.set(id, slotName, value);
+      }
+      remember(value, storedSlot);
       return true;
     },
     async "credentials.delete"(name) {
-      const slot = declared(name);
+      const { slotName } = declared(name);
       await onCredentialChange?.();
-      await credentials.delete(id, slot.id);
+      await credentials.delete(id, slotName);
       return true;
+    },
+    async "credentials.list"(prefix) {
+      if (prefix != null && (typeof prefix !== "string" || prefix.length > 80 || /[\u0000-\u001f\u007f]/.test(prefix))) {
+        throw new Error("Invalid credential slot prefix");
+      }
+      let names = [];
+      if (typeof credentials.listSlots === "function") {
+        names = await credentials.listSlots(id);
+      } else if (typeof credentials.configured === "function") {
+        const all = await credentials.configured();
+        names = [...all].filter((key) => typeof key === "string" && key.startsWith(`${id}/`)).map((key) => key.slice(id.length + 1));
+      } else {
+        for (const slot of manifest.credentials) {
+          try {
+            const present = typeof credentials.has === "function"
+              ? await credentials.has(id, slot.id) : Boolean(await credentials.get(id, slot.id));
+            if (present) names.push(slot.id);
+          } catch {}
+        }
+      }
+      const declaredIds = new Set(manifest.credentials.map((slot) => slot.id));
+      const clean = names.filter((name) => {
+        if (typeof name !== "string" || (name.startsWith("acct:") && !parseAnchoredSlot(name))) return false;
+        return declaredIds.has(parseAnchoredSlot(name)?.baseSlot || name) && (!prefix || name.startsWith(prefix));
+      });
+      return [...new Set(clean)].sort();
     },
     "http.fetch": (url, options) => request(url, options, signal),
     "crypto.sha256": (value) => createHash("sha256").update(checkString(value)).digest("hex"),
@@ -119,12 +157,21 @@ export function runPlugin(bundle, { credentials, action = "quota", workerScript 
   // reading belongs to the same host account as an official target without trusting the worker's
   // self-reported profile/engine/label. The digest never leaves the host vault boundary.
   const credentialHashes = new Map();
+  // Host-computed account identity digests per exact slot (base or anchored). Pure host math
+  // over the injected plaintext — worker output can never inject or overwrite these sets.
+  const credentialAnchorHashes = new Map();
   const recordCredential = (slot, value) => {
     if (typeof slot !== "string" || !slot || typeof value !== "string" || !value) return;
     const digest = createHash("sha256").update(value).digest("hex");
     const set = credentialHashes.get(slot) ?? new Set();
     set.add(digest);
     credentialHashes.set(slot, set);
+    const anchors = credentialIdentityHashes(bundle.manifest.id, slot, value);
+    if (anchors.length) {
+      const target = credentialAnchorHashes.get(slot) ?? new Set();
+      for (const hash of anchors) target.add(hash);
+      credentialAnchorHashes.set(slot, target);
+    }
   };
   const remember = (value, slot) => {
     if (typeof value !== "string") return;
@@ -146,7 +193,8 @@ export function runPlugin(bundle, { credentials, action = "quota", workerScript 
   };
   const operations = createPluginOperations({ manifest: bundle.manifest, credentials, action, signal, openBrowser, httpOptions, remember, onCredentialChange, approvedSpecial });
   const hashes = () => Object.fromEntries([...credentialHashes].map(([slot, set]) => [slot, [...set]]));
-  if (outer?.aborted) return Promise.resolve({ status: "error", secrets, credentialHashes: hashes() });
+  const anchorHashes = () => Object.fromEntries([...credentialAnchorHashes].map(([slot, set]) => [slot, [...set]]));
+  if (outer?.aborted) return Promise.resolve({ status: "error", secrets, credentialHashes: hashes(), credentialAnchorHashes: anchorHashes() });
   return new Promise((resolve) => {
     let child;
     let timer;
@@ -166,7 +214,7 @@ export function runPlugin(bundle, { credentials, action = "quota", workerScript 
       controller.abort(new Error("Plugin worker finished"));
       if (child) await safeKill(child, { timeoutMs: 750, treeGraceMs: 500, forceWindowsTree: true });
       await Promise.allSettled([...pending]);
-      resolve({ status, value, secrets, lastError: error, credentialHashes: hashes() });
+      resolve({ status, value, secrets, lastError: error, credentialHashes: hashes(), credentialAnchorHashes: anchorHashes() });
     };
     const fail = (code, error) => { void finish("error", null, diagnostic(error, code)); };
     const cancel = () => fail("rpc_rejected");

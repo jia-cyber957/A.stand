@@ -183,8 +183,25 @@ export function createDashboardMethods(ops) {
           extensions = full ? { version: full.version, counts: full.counts } : { version: 1, counts: {} };
         }
       }
+      const runningList = ops(this).runningJobs?.() || [];
+      const queueSummary = typeof ops(this).buildQueueSummary === "function"
+        ? ops(this).buildQueueSummary()
+        : {
+          freeSlots: Math.max(0, (settings.maxConcurrency || 3) - runningList.length - (this.pendingAdmissions?.size || 0)),
+          runningCount: runningList.length,
+          queuedCount: 0,
+          queueLimit: 20,
+          callerOccupancy: [],
+        };
       return {
         settings,
+        ...queueSummary,
+        limits: {
+          freeSlots: queueSummary.freeSlots,
+          defaultEntryConcurrency: this.store.settings.defaultEntryConcurrency ?? 2,
+          queuedCount: queueSummary.queuedCount,
+          queueLimit: queueSummary.queueLimit,
+        },
         hardwareConcurrency: recommendMaxConcurrency(),
         processPool: processBudget.getStats(),
         channels: settings.channels,
@@ -213,8 +230,11 @@ export function createDashboardMethods(ops) {
         accountRotations: projectAccountRotations(this.store),
         ...(!light && { sessions: this.store.listSessions() }),
         ...(!light && { telemetry: this.telemetry.getSummary(30) }),
-        activeJobs: ops(this).runningJobs().map((j) => ({
+        activeJobs: (typeof ops(this).activeQueueJobs === "function" ? ops(this).activeQueueJobs() : runningList).map((j) => ({
           ...ops(this).summarizeJob(j),
+          status: j.status,
+          queuedAt: j.queuedAt ?? null,
+          queuePosition: j.status === "queued" ? (j.queuePosition || null) : null,
           sessionId: j.sessionId || "",
           checkpointPath: ops(this).checkpointPath(j.jobId),
           stallAlert: j.stallAlert || null,

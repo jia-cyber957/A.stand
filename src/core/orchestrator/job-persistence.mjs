@@ -36,7 +36,7 @@ export function createJobPersistenceMethods(ops) {
     },
 
     buildStatusSnapshot(job, status = job.status) {
-      const terminal = status !== "running";
+      const terminal = !["running", "queued"].includes(status);
       const endTs = terminal ? job.finishedAt || Date.now() : Date.now();
       const lastActivity = job.activities?.[job.activities.length - 1];
       const meaningful = lastMeaningfulAction(job.activities, RECOVER_ACTION_TEXT_MAX);
@@ -52,7 +52,8 @@ export function createJobPersistenceMethods(ops) {
         sandbox: job.sandbox || "",
         taskSummary: sanitizeHandoffText(job.taskSummary || job.promptPreview || "", 1200),
         modelId: job.modelId || "",
-        modelDisplayName: job.modelDisplayName || job.engine,
+        modelDisplayName: ops(this).formatJobModelDisplay(job),
+        resolvedModel: job.resolvedModel || "",
         ...(job.channelName && { channelName: job.channelName }),
         status,
         pid: process.pid,
@@ -69,6 +70,8 @@ export function createJobPersistenceMethods(ops) {
         lastSummary: sanitizeHandoffText(job.lastSummary || lastActivity?.summary || "", 240),
         lastAction: meaningful,
         finishedAt: terminal ? endTs : null,
+        ...(job.queuedAt !== undefined && { queuedAt: job.queuedAt }),
+        ...(job.queuePosition !== undefined && { queuePosition: job.queuePosition }),
         elapsedSec: Number(((endTs - job.startedAt) / 1000).toFixed(1)),
         error: job.error || null,
         ...(job.stopReason && { stopReason: job.stopReason }),

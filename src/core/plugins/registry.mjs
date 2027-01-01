@@ -7,6 +7,7 @@ import { safePluginError } from "./codes.mjs";
 import { pluginQuotaBindings, pluginQuotaDiagnostic, pluginQuotaProjection, pluginQuotaStatus, retainPluginQuota } from "../quotas/plugin-bridge.mjs";
 import { quotaScope, quotaSnapshot } from "../quotas/schema.mjs";
 import { PluginCredentials } from "./credentials.mjs";
+import { ANCHORED_SLOT_RE, parseAnchoredSlot } from "./account-anchors.mjs";
 import { createMiniMaxCredentialBroker, isTrustedMiniMaxEntry, MINIMAX_BROKER_PLUGIN_ID } from "./minimax-broker.mjs";
 import { authorizeDoubaoWebSession, DOUBAO_QUOTA_PLUGIN_ID, isTrustedDoubaoEntry } from "./doubao-web-auth.mjs";
 import { DoubaoAccounts } from "./doubao-accounts.mjs";
@@ -19,6 +20,9 @@ import { scanBoundSources, scanEntry as scanEntryFlow, scheduleSourceScan, sync 
 
 const QUOTA_TTL = 45_000;
 const activityScope = (id) => quotaScope(`${id}:activity`);
+const slotConfigured = (slots, id, slotId) => slots.has(`${id}/${slotId}`) ||
+  [...slots].some((key) => key.startsWith(`${id}/acct:${slotId}:`) &&
+    ANCHORED_SLOT_RE.test(key.slice(id.length + 1)));
 
 /**
  * Plugin registry state machine.
@@ -173,7 +177,7 @@ export class PluginRegistry {
       }
       if (!manifest.credentials.length) { targets.push(manifest.id); continue; }
       const configured = await this.credentialsFor(manifest).configured();
-      if (manifest.credentials.some(({ id }) => configured.has(`${manifest.id}/${id}`))) targets.push(manifest.id);
+      if (manifest.credentials.some(({ id }) => slotConfigured(configured, manifest.id, id))) targets.push(manifest.id);
     }
     return targets;
   }
@@ -230,7 +234,7 @@ export class PluginRegistry {
       const snapshots = entry.enabled ? (doubao?.snapshots ?? result?.snapshots ?? []) : [];
       const slots = id === MINIMAX_BROKER_PLUGIN_ID ? brokerConfigured : configured;
       const configuredSlots = entry.manifest.credentials.filter((slot) =>
-        doubao ? doubao.configured && slot.id === "session_cookie" : slots.has(`${id}/${slot.id}`));
+        doubao ? doubao.configured && slot.id === "session_cookie" : slotConfigured(slots, id, slot.id));
       return {
         ...publicManifest(entry.manifest), profileCredits: Boolean(this.options.creditProfiles && isTrustedMiniMaxEntry(entry)), enabled: entry.enabled,
         ...(doubao && { authorization: doubao.authorizationOptions.length > 0,
@@ -332,7 +336,14 @@ export class PluginRegistry {
   configure(id, name, { value, file, remove } = {}) {
     return this.serial(async () => {
       const entry = this.require(id);
-      const slot = !isTrustedDoubaoEntry(entry) && entry.manifest.credentials.find((slot) => slot.id === name && !slot.internal);
+      // Accept either a declared non-internal base slot or an exact anchored slot of one.
+      const anchored = typeof name === "string" ? parseAnchoredSlot(name) : null;
+      if (typeof name !== "string" || (name.startsWith("acct:") && !anchored)) {
+        throw new Error("Plugin credential slot is unavailable");
+      }
+      const baseId = anchored ? anchored.baseSlot : name;
+      const slot = !isTrustedDoubaoEntry(entry) && entry.manifest.credentials.find((s) =>
+        s.id === baseId && (!s.internal || remove === true));
       if (!slot) throw new Error("Plugin credential slot is unavailable");
       if (file !== undefined) {
         if (!slot.fileExtension || !isLocalPluginPath(file) || !isLocalPluginPath(await fs.realpath(file)) ||
@@ -341,8 +352,14 @@ export class PluginRegistry {
       }
       await this.cancel(id);
       await this.invalidateQuota(id);
-      if (remove === true) await this.credentials.delete(id, name);
-      else await this.credentials.set(id, name, value);
+      if (remove === true) {
+        if (typeof this.credentials.removeSlot === "function") await this.credentials.removeSlot(id, name);
+        else await this.credentials.delete(id, name);
+      } else if (anchored || typeof this.credentials.setAnchored !== "function") {
+        await this.credentials.set(id, name, value);
+      } else {
+        await this.credentials.setAnchored(id, baseId, value);
+      }
       this.options.onQuotaChange?.();
     });
   }
